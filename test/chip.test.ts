@@ -71,3 +71,29 @@ test("chip: serial input queued before boot reaches the sketch via Serial.read()
     `expected the sketch to echo "hi" back, got ${JSON.stringify(echoed)}`,
   );
 });
+
+// Multi-append regression: appending while bytes remain unconsumed takes the
+// compaction branch in writeSerialInput (tail copy + merged buffer). This is a
+// normal production path — a second line typed while the first is still being
+// pumped at baud rate, or any pipe whose writes arrive as separate data events.
+// Pin the offset arithmetic: a broken merge would corrupt or drop piped input.
+test("chip: serial input appended while unconsumed arrives in order", () => {
+  const chip = createChip();
+  const hexPath = compileSketch("examples/serial-echo.ino").hexPath;
+  chip.loadHex(readFileSync(hexPath, "utf8"));
+
+  const received: string[] = [];
+  chip.onSerialData((text) => {
+    received.push(text);
+  });
+
+  chip.writeSerialInput(Buffer.from("ab"));
+  chip.writeSerialInput(Buffer.from("cd")); // compaction branch: tail unconsumed
+  chip.runForSimulatedMs(100);
+
+  const echoed = received.join("");
+  assert.ok(
+    echoed.includes("abcd"),
+    `expected "abcd" in order from two appends, got ${JSON.stringify(echoed)}`,
+  );
+});
