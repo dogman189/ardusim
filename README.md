@@ -1,0 +1,91 @@
+# ardusim
+
+**Real Arduino machine code on an emulated ATmega328P — behaves like a physical Uno.**
+
+ardusim compiles your `.ino` sketches to actual AVR machine code with avr-gcc
+(the compiler the Arduino toolchain itself uses, against a vendored copy of
+ArduinoCore-avr) and runs them on a hand-assembled, cycle-accurate ATmega328P
+built from [avr8js](https://github.com/wokwi/avr8js) engine blocks at 16 MHz.
+Interrupts, UART, timers, ADC, EEPROM — all real silicon behavior, not API
+shims. `millis()` and `delay()` are driven by simulated chip cycles, never the
+wall clock: a sketch sees the timing of a physical Uno.
+
+No GUI, no circuit editor — a CLI that runs sketches and shows you Serial
+output and pin states.
+
+## One-time setup
+
+Requirements: macOS on Apple Silicon, Node.js ≥ 26, Homebrew.
+
+```sh
+# AVR toolchain (avr-gcc + avr-libc)
+brew tap osx-cross/avr
+brew trust osx-cross/avr    # Homebrew refuses formulas from untrusted taps
+brew install avr-gcc
+
+# inside the repo
+npm install
+npm run build               # emits dist/ — tests and the CLI run from there
+```
+
+Optional: `npm link` puts an `ardusim` binary on your PATH.
+
+## Usage
+
+```
+ardusim run <sketch.ino> [options]     compile (cached), then simulate
+  --duration <sec>    stop after this many simulated seconds (default: run until Ctrl-C)
+  --pins <list>       trace pin transitions to stderr, e.g. --pins 13 or --pins 9,13
+                      (digital pins D0–D13 as 0–13; analog pins not supported in v1)
+  --realtime          throttle the simulation to wall clock
+
+ardusim compile <sketch.ino>           compile to Intel HEX and print the path
+ardusim --help | -h                    show usage
+ardusim --version | -V                 print the version
+```
+
+**Output split: Serial → stdout, pin trace → stderr.** Redirect them
+independently:
+
+```sh
+node dist/cli.js run examples/blink.ino --duration 3 --pins 13 2>trace.log
+```
+
+- **Ctrl-C** stops a run cleanly: pending Serial output is flushed, exit code 0.
+- **`--duration`** bounds *simulated* time; the default is unbounded (Ctrl-C stops it).
+- **`--realtime`** paces the simulation to wall clock (1 ms of chip time = 1 ms
+  of wall time) for human-speed Serial watching. Without it the engine runs as
+  fast as it can — roughly 6× realtime on a typical Mac.
+
+Compile errors print avr-gcc's output verbatim and exit 1 — no stack traces.
+Compiles are cached by content hash under `build/`, so re-running an unchanged
+sketch is instant.
+
+## Examples
+
+| Sketch | What it demonstrates |
+| --- | --- |
+| `examples/millis-counter.ino` | Timer0-driven `millis()` — the chip's own clock, ~1 s per line |
+| `examples/blink.ino` | pin 13 toggles like the standard Blink sketch |
+| `examples/button-interrupt.ino` | INT0 falling-edge ISR on pin 2 (`INPUT_PULLUP` button) |
+| `examples/pwm-fade.ino` | `analogWrite` duty ramp on pin 9 (Timer1 / OC1A) |
+| `examples/adc-read.ino` | `analogRead(A0)` completes on the virtual ADC |
+
+```sh
+node dist/cli.js run examples/pwm-fade.ino --duration 2 --pins 9
+```
+
+## Offline guarantee
+
+After the one-time setup above, **ardusim never touches the network**. The
+Arduino core is vendored in-tree (`vendor/arduino-core`, pinned release
+recorded in `vendor/VERSION`) and every compile happens locally with avr-gcc.
+
+## Licenses
+
+- **ardusim** — MIT (see `LICENSE`).
+- **Vendored Arduino core** — LGPL-2.1-or-later; ArduinoCore-avr 1.8.8,
+  subset `cores/arduino` + `variants/standard` (see
+  `vendor/arduino-core/NOTICE`). Firmware compiled from sketches links against
+  the LGPL core.
+- **avr8js** — MIT (https://github.com/wokwi/avr8js).

@@ -2,6 +2,10 @@
   "name": "ardusim",
   "version": "0.1.0",
   "type": "module",
+  "license": "MIT",
+  "files": [
+    "dist"
+  ],
   "bin": {
     "ardusim": "dist/cli.js"
   },
