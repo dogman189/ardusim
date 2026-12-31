@@ -48,3 +48,26 @@ test("chip keystone: Timer0-driven millis() over 5000 simulated ms", () => {
   // Sanity: simulated time advanced by ~5000 ms (chip-cycle clock, not wall clock)
   assert.ok(chip.getSimulatedMs() >= 4900 && chip.getSimulatedMs() <= 5100);
 });
+
+// Serial input: bytes queued before the sketch's setup() runs (RX not yet
+// enabled) must survive in the FIFO and arrive at the real USART0 receive
+// path once the sketch calls Serial.begin().
+test("chip: serial input queued before boot reaches the sketch via Serial.read()", () => {
+  const chip = createChip();
+  const hexPath = compileSketch("examples/serial-echo.ino").hexPath;
+  chip.loadHex(readFileSync(hexPath, "utf8"));
+
+  const received: string[] = [];
+  chip.onSerialData((text) => {
+    received.push(text);
+  });
+
+  chip.writeSerialInput(Buffer.from("hi\n"));
+  chip.runForSimulatedMs(100);
+
+  const echoed = received.join("");
+  assert.ok(
+    echoed.includes("hi"),
+    `expected the sketch to echo "hi" back, got ${JSON.stringify(echoed)}`,
+  );
+});
