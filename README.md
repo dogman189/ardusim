@@ -99,7 +99,7 @@ recorded in `vendor/VERSION`) and every compile happens locally with avr-gcc.
 
 - **ardusim** — MIT (see `LICENSE`).
 - **Vendored Arduino core** — LGPL-2.1-or-later; ArduinoCore-avr 1.8.8,
-  subset `cores/arduino` + `variants/standard` (see
+  subset `cores/arduino` + `variants/standard` + `libraries/EEPROM/src` (see
   `vendor/arduino-core/NOTICE`). Firmware compiled from sketches links against
   the LGPL core.
 - **avr8js** — MIT (https://github.com/wokwi/avr8js).

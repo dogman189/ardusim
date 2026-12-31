@@ -58,3 +58,11 @@ test("cache invalidates on edit", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The vendored EEPROM library (header-only, from the same pinned 1.8.8
+// release) must resolve via #include <EEPROM.h> — the idiomatic header
+// every Arduino programmer reaches for.
+test("compiles a sketch using the vendored EEPROM library", () => {
+  const result = compileSketch("test/fixtures/eeprom-boot-counter.ino");
+  assert.ok(existsSync(result.hexPath), `hex missing at ${result.hexPath}`);
+});

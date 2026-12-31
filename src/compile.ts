@@ -28,6 +28,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const CORE_DIR = join(ROOT, "vendor", "arduino-core", "cores", "arduino");
 const VARIANT_DIR = join(ROOT, "vendor", "arduino-core", "variants", "standard");
+const EEPROM_LIB_DIR = join(ROOT, "vendor", "arduino-core", "libraries", "EEPROM", "src");
 const MCU = "atmega328p";
 const F_CPU = "16000000L";
 const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
@@ -145,6 +146,7 @@ export function compileSketch(sketchPath: string): CompileResult {
     `-DF_CPU=${F_CPU}`,
     `-I${CORE_DIR}`,
     `-I${VARIANT_DIR}`,
+    `-I${EEPROM_LIB_DIR}`,
     `-I${dir}`,
     ...sources,
     "-o",
