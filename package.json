@@ -4,7 +4,8 @@
   "type": "module",
   "license": "MIT",
   "files": [
-    "dist"
+    "dist",
+    "vendor"
   ],
   "bin": {
     "ardusim": "dist/cli.js"
