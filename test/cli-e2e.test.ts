@@ -192,10 +192,12 @@ test("e2e: typed input arrives during a --realtime run", async () => {
   assert.equal(code, 0);
 });
 
-// The > marker lands on the echo side: written when the CLI hands a stdin
-// chunk to the chip, before the sketch's echo can come back — so the marker
-// and echo share a line and user input is distinguishable from sketch output.
-test("e2e: input is marked with a > prompt so echoes are identifiable", async () => {
+// The > prompt is a terminal-only affordance: it sits where the user types
+// (the kernel echoes their line onto it) and is redrawn after each line's
+// response. Piped stdin must stay byte-for-byte identical to running without
+// stdin — no prompt, no marker, just the echo. The TTY prompt itself can't be
+// e2e-tested here (Node's test runner has no ptty); it's verified by hand.
+test("e2e: piped input gets no prompt — output byte-for-byte unchanged", async () => {
   compileSketch("examples/serial-echo.ino"); // warm the hex cache
   const child = spawn(process.execPath, [cliPath, "run", "examples/serial-echo.ino", "--duration", "5"]);
   let stdout = "";
@@ -206,9 +208,12 @@ test("e2e: input is marked with a > prompt so echoes are identifiable", async ()
   child.stdin!.write("hello\n");
   child.stdin!.end();
   const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-  assert.ok(
-    stdout.includes("> hello"),
-    `expected "> hello" (marker + echo) in stdout: ${JSON.stringify(stdout)}`,
+  // The sketch's println() emits CRLF (Arduino core convention), so the exact
+  // byte sequence is "hello\r\n" — no "> " prompt anywhere.
+  assert.equal(
+    stdout,
+    "hello\r\n",
+    `expected exactly the echo, no prompt: ${JSON.stringify(stdout)}`,
   );
   assert.equal(code, 0);
 });

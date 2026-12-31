@@ -188,8 +188,8 @@ chip time — millis()/delay() never consult the wall clock.
 
 While running, text you type (or pipe to stdin) is fed to the sketch's
 Serial input at its baud rate; Enter sends the line. Bytes typed before
-Serial.begin() arrive once the sketch listens. Each line you send is
-marked with > in the output.`
+Serial.begin() arrive once the sketch listens. On a terminal, a > prompt
+marks each line you type; piped input gets no prompt.`
   );
 }
 
@@ -214,13 +214,25 @@ async function runSketch(args: ParsedArgs): Promise<void> {
 
   // Typed (or piped) stdin feeds the sketch's Serial input: raw bytes pass
   // through undecoded — the chip's FIFO paces them into the emulated USART
-  // at the sketch's baud rate. Cooked-mode stdin delivers whole lines on
-  // Enter; EOF is a no-op (the run continues until --duration or Ctrl-C).
+  // at the sketch's baud rate. On a terminal, a "> " prompt sits where the
+  // user types — the kernel echoes their line onto it — and is redrawn after
+  // each line's response flushes. Piped stdin gets no prompt: output stays
+  // byte-for-byte identical to running without stdin. EOF is a no-op (the
+  // run continues until --duration or Ctrl-C).
+  const ttyPrompt = process.stdin.isTTY === true;
+  let fedSincePrompt = false; // stdin fed since the last "> " draw
+  let promptPending = false; // the last thing drawn was a bare "> "
+
   const onStdinData = (chunk: Buffer): void => {
-    writeStdout("> "); // marks this line as user input in the output stream
     chip.writeSerialInput(chunk);
+    if (ttyPrompt) fedSincePrompt = true;
   };
   process.stdin.on("data", onStdinData);
+
+  if (ttyPrompt) {
+    writeStdout("> ");
+    promptPending = true;
+  }
 
   const targetMs = args.durationSec === undefined ? Infinity : args.durationSec * 1000;
 
@@ -237,8 +249,19 @@ async function runSketch(args: ParsedArgs): Promise<void> {
     chip.runForSimulatedMs(chunkMs);
 
     if (serialBuffer !== "") {
+      const lineComplete = serialBuffer.endsWith("\n");
       writeStdout(serialBuffer);
       serialBuffer = "";
+      promptPending = false;
+      // Redraw the prompt once a fed line's response has fully echoed (it
+      // ends with a newline), so the next typed line lands on a fresh
+      // prompt. A sketch that never echoes gets no redraw — the documented
+      // trade-off of the prompt model.
+      if (ttyPrompt && fedSincePrompt && lineComplete) {
+        writeStdout("> ");
+        fedSincePrompt = false;
+        promptPending = true;
+      }
     }
 
     if (args.realtime) {
@@ -265,6 +288,10 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   if (serialBuffer !== "") {
     writeStdout(serialBuffer);
     serialBuffer = "";
+  }
+  // A dangling "> " prompt gets a newline so the shell prompt returns clean.
+  if (ttyPrompt && promptPending) {
+    writeStdout("\n");
   }
   flushAndExit(0);
 }
