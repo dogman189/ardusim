@@ -1,0 +1,301 @@
+#!/usr/bin/env node
+/**
+ * ardusim CLI — compile an .ino sketch with avr-gcc and run it on a
+ * simulated ATmega328P (16 MHz).
+ *
+ * Serial goes to stdout, pin traces to stderr, so
+ * `ardusim run blink.ino --pins 13 2>trace.log | ...` keeps the program's
+ * own output separate from the trace.
+ *
+ * The run loop executes in small simulated-time chunks and yields to the
+ * event loop between them: runForSimulatedMs() is a tight synchronous loop,
+ * so without the yield Node could not deliver SIGINT mid-chunk. With it,
+ * Ctrl-C is noticed within ~one chunk of wall time, the loop unwinds, and
+ * pending serial output is flushed before exit 0.
+ */
+
+import { readFileSync } from "node:fs";
+import { compileSketch } from "./compile.js";
+import { createChip } from "./chip.js";
+import { formatPinChange } from "./trace.js";
+import { version } from "./version.js";
+
+export interface ParsedArgs {
+  command: "run" | "compile" | "help";
+  sketch?: string;
+  durationSec?: number;
+  pins?: number[];
+  realtime: boolean;
+}
+
+// Traceable pins are the Uno's digital pins D0-D13 (numbers 0-13). The
+// analog pins (numbers 14-19) have no digital PIN register to trace in v1;
+// the rejection message says exactly that.
+const MAX_TRACED_PIN = 13;
+
+// Simulated milliseconds per run chunk. Small enough that SIGINT latency
+// stays under one chunk of wall time (~10 ms at 16 MHz), large enough that
+// the per-chunk event-loop yield is amortized away.
+const CHUNK_SIM_MS = 50;
+
+/**
+ * Pure argument parser. Throws Errors carrying user-facing messages for
+ * invalid input; main() prefixes "error: " and exits 1 for those, while
+ * toolchain errors (compileSketch) surface verbatim.
+ */
+export function parseArgs(argv: string[]): ParsedArgs {
+  if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
+    return { command: "help", realtime: false };
+  }
+
+  const command = argv[0];
+  if (command !== "run" && command !== "compile") {
+    throw new Error(`unknown command "${command}" (try --help)`);
+  }
+
+  let sketch: string | undefined;
+  let durationSec: number | undefined;
+  let pins: number[] | undefined;
+  let realtime = false;
+
+  let i = 1;
+  while (i < argv.length) {
+    const arg = argv[i];
+
+    if (arg === "--realtime") {
+      realtime = true;
+      i += 1;
+      continue;
+    }
+
+    if (arg === "--duration" || arg === "--pins") {
+      const value = argv[i + 1];
+      if (value === undefined || value.startsWith("--")) {
+        throw new Error(`${arg} requires a value`);
+      }
+
+      if (arg === "--duration") {
+        const sec = Number(value);
+        if (!Number.isFinite(sec) || sec <= 0) {
+          throw new Error(
+            `--duration must be a positive number of seconds; got "${value}"`
+          );
+        }
+        durationSec = sec;
+      } else {
+        const parsed: number[] = [];
+        for (const part of value.split(",")) {
+          const trimmed = part.trim();
+          const pin = Number(trimmed);
+          // Empty parts ("13,") would parse as pin 0 via Number("") — reject.
+          if (
+            trimmed === "" ||
+            !Number.isInteger(pin) ||
+            pin < 0 ||
+            pin > MAX_TRACED_PIN
+          ) {
+            throw new Error(
+              `pin "${trimmed}" out of range (use D0-D13 as 0-13; ` +
+                `analog-pin tracing is not supported in v1)`
+            );
+          }
+          parsed.push(pin);
+        }
+        pins = parsed;
+      }
+
+      i += 2;
+      continue;
+    }
+
+    if (arg.startsWith("-")) {
+      throw new Error(`unknown flag: ${arg}`);
+    }
+
+    if (sketch !== undefined) {
+      throw new Error(
+        `unexpected extra argument "${arg}" (one sketch at a time)`
+      );
+    }
+    sketch = arg;
+    i += 1;
+  }
+
+  if (sketch === undefined) {
+    throw new Error(`missing sketch (usage: ardusim ${command} <sketch.ino>)`);
+  }
+
+  return { command, sketch, durationSec, pins, realtime };
+}
+
+// ---------------------------------------------------------------------------
+// Flush-safe output. process.exit() truncates pending writes on piped
+// streams, so every write goes through a pending counter and exit waits
+// for the counter to drain.
+// ---------------------------------------------------------------------------
+
+let exiting = false;
+let exitCode = 0;
+let pendingWrites = 0;
+
+function maybeExit(): void {
+  if (exiting && pendingWrites === 0) {
+    process.exit(exitCode);
+  }
+}
+
+function writeStdout(text: string): void {
+  pendingWrites += 1;
+  process.stdout.write(text, () => {
+    pendingWrites -= 1;
+    maybeExit();
+  });
+}
+
+function writeStderr(text: string): void {
+  pendingWrites += 1;
+  process.stderr.write(text, () => {
+    pendingWrites -= 1;
+    maybeExit();
+  });
+}
+
+/** Stop accepting work, flush everything queued, then exit with `code`. */
+function flushAndExit(code: number): void {
+  exiting = true;
+  exitCode = code;
+  maybeExit(); // nothing pending -> exit right away
+}
+
+function printHelp(): void {
+  console.log(
+    `ardusim ${version} — Arduino sketches on a simulated ATmega328P (16 MHz)
+
+Usage:
+  ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
+  ardusim compile <sketch.ino>         compile to Intel HEX and print the path
+  ardusim help | --help | -h           show this help
+  ardusim --version | -V               print the version
+
+Run options:
+  --duration <sec>   stop after this many simulated seconds (default: unbounded)
+  --pins <list>      trace pin transitions to stderr, e.g. --pins 13 or 9,13
+                     (digital pins D0-D13 as 0-13; analog pins not in v1)
+  --realtime         throttle the simulation to wall clock
+
+Serial output goes to stdout; pin traces go to stderr. Timing is simulated
+chip time — millis()/delay() never consult the wall clock.`
+  );
+}
+
+async function runSketch(args: ParsedArgs): Promise<void> {
+  const compiled = compileSketch(args.sketch!);
+  const chip = createChip();
+  chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
+
+  const tracedPins = new Set(args.pins ?? []);
+  let serialBuffer = "";
+
+  // Serial arrives one character at a time; buffer it and flush per chunk
+  // so piped output arrives in readable chunks instead of per-byte syscalls.
+  chip.onSerialData((text) => {
+    serialBuffer += text;
+  });
+  chip.onPinChange((pin, level, simTimeMs) => {
+    if (tracedPins.has(pin)) {
+      writeStderr(formatPinChange(pin, level, simTimeMs) + "\n");
+    }
+  });
+
+  const targetMs = args.durationSec === undefined ? Infinity : args.durationSec * 1000;
+
+  let stopped = false;
+  const onSigint = (): void => {
+    stopped = true;
+  };
+  process.on("SIGINT", onSigint);
+
+  while (!stopped && chip.getSimulatedMs() < targetMs) {
+    const chunkMs = Math.min(CHUNK_SIM_MS, targetMs - chip.getSimulatedMs());
+    const wallStart = performance.now();
+
+    chip.runForSimulatedMs(chunkMs);
+
+    if (serialBuffer !== "") {
+      writeStdout(serialBuffer);
+      serialBuffer = "";
+    }
+
+    if (args.realtime) {
+      // Pace the simulation to wall clock: 1 ms of simulated chip time takes
+      // 1 ms of wall time. The engine runs several times faster than real
+      // time at 16 MHz, so this pacing sleep is what makes --realtime
+      // observable.
+      const elapsed = performance.now() - wallStart;
+      if (chunkMs > elapsed) {
+        await new Promise((resolve) => setTimeout(resolve, chunkMs - elapsed));
+      }
+    }
+
+    // Always yield between chunks: gives a pending SIGINT a chance to be
+    // delivered before the next synchronous burst.
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  process.removeListener("SIGINT", onSigint);
+
+  // Flush anything that arrived after the last chunk (or during the final
+  // one): the SIGINT contract is "flush pending serial, then exit 0".
+  if (serialBuffer !== "") {
+    writeStdout(serialBuffer);
+    serialBuffer = "";
+  }
+  flushAndExit(0);
+}
+
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+
+  // --version is intercepted here rather than in parseArgs so the
+  // ParsedArgs command union stays exactly run | compile | help.
+  if (argv.includes("--version") || argv.includes("-V")) {
+    console.log(version);
+    return;
+  }
+
+  let args: ParsedArgs;
+  try {
+    args = parseArgs(argv);
+  } catch (e) {
+    // Usage errors get the "error: " prefix the CLI promises.
+    console.error(`error: ${messageOf(e)}`);
+    process.exit(1);
+  }
+
+  try {
+    switch (args.command) {
+      case "help":
+        printHelp();
+        break;
+      case "compile": {
+        const { hexPath } = compileSketch(args.sketch!);
+        console.log(hexPath);
+        break;
+      }
+      case "run":
+        await runSketch(args); // ends in flushAndExit(0)
+        break;
+    }
+  } catch (e) {
+    // Toolchain/sketch failures — including verbatim avr-gcc output — print
+    // as-is: no stack trace, no prefix (design requirement, task 2).
+    console.error(messageOf(e));
+    process.exit(1);
+  }
+}
+
+await main();
