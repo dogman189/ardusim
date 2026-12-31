@@ -91,6 +91,7 @@ sketch is instant.
 | `examples/pwm-fade.ino` | `analogWrite` duty ramp on pin 9 (Timer1 / OC1A) |
 | `examples/adc-read.ino` | `analogRead(A0)` completes on the virtual ADC |
 | `examples/serial-echo.ino` | type into a running sketch — stdin reaches `Serial.read()` |
+| `examples/eeprom-remember.ino` | type a note — EEPROM remembers it on the next run |
 | `examples/neural-network.ino` | backprop neural net training on digit patterns — float math, live Serial output |
 
 ```sh
