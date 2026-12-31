@@ -26,6 +26,7 @@ import {
   AVRADC,
   AVRClock,
   AVREEPROM,
+  type EEPROMBackend,
   EEPROMMemoryBackend,
   AVRIOPort,
   AVRTimer,
@@ -53,7 +54,7 @@ const CLOCK_HZ = 16_000_000;
 const CYCLES_PER_MS = CLOCK_HZ / 1000; // 16 000 cycles per simulated millisecond
 const FLASH_WORDS = 0x4000; // 32 KB flash = 16384 words
 const SRAM_BYTES = 2048; // 328P SRAM; RAMEND = 0x8FF
-const EEPROM_BYTES = 1024; // 328P EEPROM
+export const EEPROM_BYTES = 1024; // 328P EEPROM
 
 export interface Chip {
   loadHex(hex: string): void;
@@ -89,7 +90,7 @@ class ChipImpl implements Chip {
   /** Reverse map: "D3" -> 2, "C0" -> 14, ... (port bit -> Uno pin number). */
   private readonly unoPinByPortBit: Map<string, number> = new Map();
 
-  constructor() {
+  constructor(options?: ChipOptions) {
     const progMem = new Uint16Array(FLASH_WORDS);
     this.cpu = new CPU(progMem, SRAM_BYTES);
 
@@ -142,7 +143,11 @@ class ChipImpl implements Chip {
     new AVRTWI(this.cpu, twiConfig, CLOCK_HZ);
     // The core's EEPROM library polls EEPE; without this peripheral every
     // EEPROM.read()/write() in a sketch would hang forever.
-    this.eeprom = new AVREEPROM(this.cpu, new EEPROMMemoryBackend(EEPROM_BYTES), eepromConfig);
+    this.eeprom = new AVREEPROM(
+      this.cpu,
+      options?.eepromBackend ?? new EEPROMMemoryBackend(EEPROM_BYTES),
+      eepromConfig
+    );
 
     // The watchdog needs a clock source (its 128 kHz RC oscillator).
     const clock = new AVRClock(this.cpu, CLOCK_HZ);
@@ -265,6 +270,10 @@ class ChipImpl implements Chip {
   }
 }
 
-export function createChip(): Chip {
-  return new ChipImpl();
+export interface ChipOptions {
+  eepromBackend?: EEPROMBackend; // injected EEPROM storage (e.g. file-backed)
+}
+
+export function createChip(options?: ChipOptions): Chip {
+  return new ChipImpl(options);
 }

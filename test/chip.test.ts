@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { compileSketch } from "../dist/compile.js";
-import { createChip } from "../dist/chip.js";
+import { createChip, EEPROM_BYTES } from "../dist/chip.js";
+import { FileEEPROMBackend } from "../dist/eepromFile.js";
 
 // Keystone: millis()/delay() must be driven by simulated chip cycles
 // (Timer0 overflow ISR in the vendored wiring.c), never wall clock.
@@ -96,4 +99,35 @@ test("chip: serial input appended while unconsumed arrives in order", () => {
     echoed.includes("abcd"),
     `expected "abcd" in order from two appends, got ${JSON.stringify(echoed)}`,
   );
+});
+
+// EEPROM seam: createChip({ eepromBackend }) must wire the injected backend
+// into AVREEPROM, so a sketch's EEPROM reads reflect the state file's
+// contents. The fixture counts boots: a stored 41 at address 0 must print
+// "boot 42" (41 + 1) — proving load-then-use, not just construction.
+test("chip: createChip with a FileEEPROMBackend reads the file's EEPROM contents", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-chip-eeprom-"));
+  const eepromPath = join(dir, "sketch.eeprom");
+  try {
+    const image = new Uint8Array(EEPROM_BYTES).fill(0xff);
+    image[0] = 41;
+    writeFileSync(eepromPath, image);
+
+    const chip = createChip({ eepromBackend: new FileEEPROMBackend(eepromPath) });
+    const hexPath = compileSketch("test/fixtures/eeprom-boot-counter.ino").hexPath;
+    chip.loadHex(readFileSync(hexPath, "utf8"));
+
+    let out = "";
+    chip.onSerialData((text) => {
+      out += text;
+    });
+    chip.runForSimulatedMs(100);
+
+    assert.ok(
+      out.includes("boot 42"),
+      `expected "boot 42" (stored 41 + 1), got ${JSON.stringify(out)}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
