@@ -1,0 +1,22 @@
+Vendored software notice
+========================
+
+This directory contains a vendored subset of the Arduino core for AVR
+microcontrollers:
+
+  Source:  https://github.com/arduino/ArduinoCore-avr
+  Release: 1.8.8 (commit 86df345b3cf46754a5db38fb983ec2808ce31303)
+  Taken:   2026-12-31
+  Subset:  cores/arduino and variants/standard only
+
+The Arduino core is licensed under the GNU Lesser General Public License,
+version 2.1 or later (LGPL-2.1-or-later). Every source file in this
+directory carries its own LGPL-2.1-or-later header; the authoritative
+license statement is in those headers.
+
+For the full license text see:
+  https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+
+ardusim itself is distributed under the MIT License (see ../LICENSE once
+present); the LGPL applies to this vendored tree and to works that link
+against it (such as firmware compiled from user sketches with this tool).
