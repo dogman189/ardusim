@@ -184,7 +184,11 @@ Run options:
   --realtime         throttle the simulation to wall clock
 
 Serial output goes to stdout; pin traces go to stderr. Timing is simulated
-chip time — millis()/delay() never consult the wall clock.`
+chip time — millis()/delay() never consult the wall clock.
+
+While running, text you type (or pipe to stdin) is fed to the sketch's
+Serial input at its baud rate; Enter sends the line. Bytes typed before
+Serial.begin() arrive once the sketch listens.`
   );
 }
 
@@ -206,6 +210,15 @@ async function runSketch(args: ParsedArgs): Promise<void> {
       writeStderr(formatPinChange(pin, level, simTimeMs) + "\n");
     }
   });
+
+  // Typed (or piped) stdin feeds the sketch's Serial input: raw bytes pass
+  // through undecoded — the chip's FIFO paces them into the emulated USART
+  // at the sketch's baud rate. Cooked-mode stdin delivers whole lines on
+  // Enter; EOF is a no-op (the run continues until --duration or Ctrl-C).
+  const onStdinData = (chunk: Buffer): void => {
+    chip.writeSerialInput(chunk);
+  };
+  process.stdin.on("data", onStdinData);
 
   const targetMs = args.durationSec === undefined ? Infinity : args.durationSec * 1000;
 
@@ -243,6 +256,7 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   }
 
   process.removeListener("SIGINT", onSigint);
+  process.stdin.removeListener("data", onStdinData);
 
   // Flush anything that arrived after the last chunk (or during the final
   // one): the SIGINT contract is "flush pending serial, then exit 0".

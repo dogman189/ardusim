@@ -57,6 +57,17 @@ node dist/cli.js run examples/blink.ino --duration 3 --pins 13 2>trace.log
   of wall time) for human-speed Serial watching. Without it the engine runs as
   fast as it can — roughly 6× realtime on a typical Mac.
 
+**Typing into a running sketch.** While `ardusim run` executes, text typed at
+the terminal — or piped to stdin — is fed to the sketch's Serial input at the
+sketch's baud rate. Enter sends the line; read it with `Serial.read()` /
+`Serial.available()`. Bytes typed before `Serial.begin()` arrive once the
+sketch starts listening.
+
+```sh
+ardusim run examples/serial-echo.ino        # type, hit Enter, watch the echo
+printf 'hello\n' | ardusim run examples/serial-echo.ino --duration 2
+```
+
 Compile errors print avr-gcc's output verbatim and exit 1 — no stack traces.
 Compiles are cached by content hash under `build/`, so re-running an unchanged
 sketch is instant.
@@ -70,6 +81,7 @@ sketch is instant.
 | `examples/button-interrupt.ino` | INT0 falling-edge ISR on pin 2 (`INPUT_PULLUP` button) |
 | `examples/pwm-fade.ino` | `analogWrite` duty ramp on pin 9 (Timer1 / OC1A) |
 | `examples/adc-read.ino` | `analogRead(A0)` completes on the virtual ADC |
+| `examples/serial-echo.ino` | type into a running sketch — stdin reaches `Serial.read()` |
 
 ```sh
 node dist/cli.js run examples/pwm-fade.ino --duration 2 --pins 9

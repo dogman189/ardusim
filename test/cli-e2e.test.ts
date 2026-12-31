@@ -114,3 +114,80 @@ test("e2e: compile prints the hex path", async () => {
   assert.match(res.stdout.trim(), /sketch\.hex$/);
   assert.equal(res.code, 0);
 });
+
+test("e2e: stdin typed into a running sketch reaches Serial (echo round trip)", async () => {
+  compileSketch("examples/serial-echo.ino"); // warm the hex cache
+  const child = spawn(process.execPath, [cliPath, "run", "examples/serial-echo.ino", "--duration", "5"]);
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stdin!.write("hello\n");
+  child.stdin!.end();
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.ok(
+    stdout.includes("hello"),
+    `expected the sketch to echo "hello" back: ${JSON.stringify(stdout)}`,
+  );
+  assert.equal(code, 0);
+});
+
+test("e2e: a long line typed at full pipe speed arrives byte-for-byte", async () => {
+  compileSketch("examples/serial-echo.ino");
+  const line = "the quick brown fox jumps over the lazy dog 0123456789";
+  const child = spawn(process.execPath, [cliPath, "run", "examples/serial-echo.ino", "--duration", "5"]);
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stdin!.write(line + "\n");
+  child.stdin!.end();
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.ok(
+    stdout.includes(line),
+    `expected the full 52-char line echoed intact: ${JSON.stringify(stdout)}`,
+  );
+  assert.equal(code, 0);
+});
+
+// Regression pin: the CLI ignores stdin entirely today, so EOF is already a
+// no-op — this test PASSes before and after the wiring and must keep passing.
+// millis-counter prints one line per simulated second, so --duration 3
+// yields 2-3 lines; the threshold is deliberately conservative.
+test("e2e: stdin EOF does not stop or shorten a bounded run", async () => {
+  compileSketch("examples/millis-counter.ino");
+  const child = spawn(process.execPath, [cliPath, "run", "examples/millis-counter.ino", "--duration", "3"]);
+  child.stdin!.end(); // immediate EOF — must not affect the run
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  const numeric = stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^\d+$/.test(l));
+  assert.ok(numeric.length >= 2, `expected millis lines despite stdin EOF: ${JSON.stringify(stdout)}`);
+  assert.equal(code, 0);
+});
+
+test("e2e: typed input arrives during a --realtime run", async () => {
+  compileSketch("examples/serial-echo.ino");
+  const child = spawn(process.execPath, [cliPath, "run", "examples/serial-echo.ino", "--duration", "2", "--realtime"]);
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stdin!.write("rt\n");
+  child.stdin!.end();
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.ok(
+    stdout.includes("rt"),
+    `expected echoed "rt" in the realtime run: ${JSON.stringify(stdout)}`,
+  );
+  assert.equal(code, 0);
+});
