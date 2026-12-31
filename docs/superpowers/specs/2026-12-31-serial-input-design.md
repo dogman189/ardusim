@@ -103,6 +103,10 @@ Decisions made by the partner in conversation, 2026-12-31:
   where the feed check sits in the cycle loop; keep it cheap when empty.
 - Queue size: unbounded in v1 (interactive input is human-scale; the core's own
   64-byte ring buffer provides realistic backpressure once RX is on). Revisit if
-  someone pipes a firehose into a sketch that never reads.
+  someone pipes a firehose into a sketch that never reads. Note: the chosen
+  representation (compact-on-append) copies the unconsumed tail per append, so
+  copy cost grows quadratically with piped volume — a circular buffer (head/tail
+  indices) makes append O(1) amortized and is the natural revisit shape, with a
+  cap and a drop notice rather than silent growth.
 - Whether to detach the stdin listener before exit (process.exit reclaims it
   anyway); remove the listener for cleanliness if trivial.
