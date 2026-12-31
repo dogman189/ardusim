@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileSketch } from "../dist/compile.js";
+import { EEPROM_BYTES } from "../dist/chip.js";
 
 // End-to-end: spawn the built CLI (dist/cli.js) exactly as a user would.
 // Sketches are compiled in-process first so the spawned CLI hits the hex
@@ -264,6 +265,33 @@ test("e2e: --fresh-eeprom starts blank and leaves no file behind", async () => {
   }
 });
 
+// The other half of --fresh-eeprom: "no file created, no file overwritten."
+// A non-blank state file (byte 0 = 41, the rest 0xff — the same construction
+// test/chip.test.ts uses) must survive the run untouched: the sketch starts
+// blank ("boot 1", not 42) and the file's bytes are unchanged.
+test("e2e: --fresh-eeprom does not touch an existing state file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-e2e-fresh-keep-"));
+  const sketch = join(dir, "boot-counter.ino");
+  writeFileSync(sketch, readFileSync("test/fixtures/eeprom-boot-counter.ino"));
+  const statePath = join(dir, "boot-counter.eeprom");
+  const image = new Uint8Array(EEPROM_BYTES).fill(0xff);
+  image[0] = 41;
+  writeFileSync(statePath, image);
+  compileSketch(sketch); // warm the hex cache
+  try {
+    const res = await runCli(["run", sketch, "--duration", "1", "--fresh-eeprom"]);
+    assert.ok(res.stdout.includes("boot 1"), `fresh run: ${JSON.stringify(res.stdout)}`);
+    assert.equal(res.code, 0);
+    const after = readFileSync(statePath);
+    assert.ok(
+      after.equals(Buffer.from(image)),
+      "--fresh-eeprom must leave the existing state file byte-identical"
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // Invisibility rule: a sketch that never touches EEPROM must leave no
 // .eeprom file beside it — the feature stays invisible until used.
 test("e2e: running an EEPROM-free sketch creates no state file", async () => {
@@ -303,9 +331,12 @@ test("e2e: Ctrl-C saves EEPROM state", async () => {
     assert.equal(code, 0, "SIGINT must still exit 0");
     assert.ok(stdout.includes("boot 1"), `SIGINT run: ${JSON.stringify(stdout)}`);
     assert.ok(existsSync(statePath), "SIGINT must save EEPROM state");
+  } finally {
     clearTimeout(killer);
     clearTimeout(guardId);
-  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

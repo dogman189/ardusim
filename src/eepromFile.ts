@@ -13,7 +13,7 @@
  * constructs this and passes it through createChip({ eepromBackend }).
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { EEPROMMemoryBackend, type EEPROMBackend } from "avr8js";
 import { EEPROM_BYTES } from "./chip.js";
 
@@ -54,8 +54,10 @@ export class FileEEPROMBackend implements EEPROMBackend {
     return this.inner.memory.every((byte) => byte === 0xff);
   }
 
-  /** Write the current EEPROM contents to the state file. */
+  /** Write the current EEPROM contents to the state file atomically. */
   save(): void {
-    writeFileSync(this.path, this.inner.memory);
+    const tmp = `${this.path}.tmp`;
+    writeFileSync(tmp, this.inner.memory);
+    renameSync(tmp, this.path);
   }
 }

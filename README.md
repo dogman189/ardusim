@@ -61,7 +61,8 @@ node dist/cli.js run examples/blink.ino --duration 3 --pins 13 2>trace.log
   `<sketch>.eeprom` beside it at graceful exit and reloaded on the next run —
   writes survive restarts, like the real thing. A sketch that never touches
   EEPROM leaves no file behind. `--fresh-eeprom` starts from a blank EEPROM
-  and saves nothing — a clean slate for debugging.
+  and saves nothing — a clean slate for debugging. Concurrent runs on the same
+  sketch are last-save-wins; a hard kill loses writes since the last save.
 
 **Typing into a running sketch.** While `ardusim run` executes, text typed at
 the terminal — or piped to stdin — is fed to the sketch's Serial input at the
