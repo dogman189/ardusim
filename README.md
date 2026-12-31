@@ -38,6 +38,7 @@ ardusim run <sketch.ino> [options]     compile (cached), then simulate
   --pins <list>       trace pin transitions to stderr, e.g. --pins 13 or --pins 9,13
                       (digital pins D0–D13 as 0–13; analog pins not supported in v1)
   --realtime          throttle the simulation to wall clock
+  --fresh-eeprom      start from a blank EEPROM and save nothing at exit
 
 ardusim compile <sketch.ino>           compile to Intel HEX and print the path
 ardusim --help | -h                    show usage
@@ -56,6 +57,11 @@ node dist/cli.js run examples/blink.ino --duration 3 --pins 13 2>trace.log
 - **`--realtime`** paces the simulation to wall clock (1 ms of chip time = 1 ms
   of wall time) for human-speed Serial watching. Without it the engine runs as
   fast as it can — roughly 6× realtime on a typical Mac.
+- **EEPROM persists between runs.** Each sketch's EEPROM is saved to
+  `<sketch>.eeprom` beside it at graceful exit and reloaded on the next run —
+  writes survive restarts, like the real thing. A sketch that never touches
+  EEPROM leaves no file behind. `--fresh-eeprom` starts from a blank EEPROM
+  and saves nothing — a clean slate for debugging.
 
 **Typing into a running sketch.** While `ardusim run` executes, text typed at
 the terminal — or piped to stdin — is fed to the sketch's Serial input at the

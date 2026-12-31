@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileSketch } from "../dist/compile.js";
 
@@ -216,4 +219,93 @@ test("e2e: piped input gets no prompt — output byte-for-byte unchanged", async
     `expected exactly the echo, no prompt: ${JSON.stringify(stdout)}`,
   );
   assert.equal(code, 0);
+});
+
+// EEPROM persistence: the boot-counter fixture increments EEPROM address 0
+// each run and prints the count. Run 1 (blank EEPROM) prints "boot 1" and
+// creates the state file; run 2 must print "boot 2" — the write survived
+// across invocations, like real non-volatile hardware.
+test("e2e: EEPROM writes persist across two runs of the same sketch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-e2e-eeprom-"));
+  const sketch = join(dir, "boot-counter.ino");
+  writeFileSync(sketch, readFileSync("test/fixtures/eeprom-boot-counter.ino"));
+  compileSketch(sketch); // warm the hex cache
+  try {
+    const first = await runCli(["run", sketch, "--duration", "1"]);
+    assert.ok(first.stdout.includes("boot 1"), `run 1: ${JSON.stringify(first.stdout)}`);
+    assert.ok(
+      existsSync(join(dir, "boot-counter.eeprom")),
+      "run 1 must create the state file"
+    );
+
+    const second = await runCli(["run", sketch, "--duration", "1"]);
+    assert.ok(second.stdout.includes("boot 2"), `run 2: ${JSON.stringify(second.stdout)}`);
+    assert.equal(second.code, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("e2e: --fresh-eeprom starts blank and leaves no file behind", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-e2e-fresh-"));
+  const sketch = join(dir, "boot-counter.ino");
+  writeFileSync(sketch, readFileSync("test/fixtures/eeprom-boot-counter.ino"));
+  compileSketch(sketch); // warm the hex cache
+  try {
+    const res = await runCli(["run", sketch, "--duration", "1", "--fresh-eeprom"]);
+    assert.ok(res.stdout.includes("boot 1"), `fresh run: ${JSON.stringify(res.stdout)}`);
+    assert.equal(res.code, 0);
+    assert.ok(
+      !existsSync(join(dir, "boot-counter.eeprom")),
+      "--fresh-eeprom must not save anything"
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Invisibility rule: a sketch that never touches EEPROM must leave no
+// .eeprom file beside it — the feature stays invisible until used.
+test("e2e: running an EEPROM-free sketch creates no state file", async () => {
+  compileSketch("examples/blink.ino"); // warm the hex cache
+  const res = await runCli(["run", "examples/blink.ino", "--duration", "1"]);
+  assert.equal(res.code, 0);
+  assert.ok(
+    !existsSync("examples/blink.eeprom"),
+    "blink must not leave an EEPROM state file behind"
+  );
+});
+
+// Ctrl-C mid-run: the save slot sits on the exit path both --duration and
+// SIGINT converge on, so state written in setup() (milliseconds into the
+// run) is saved on interrupt. Mirrors the existing SIGINT test's kill/guard
+// pattern.
+test("e2e: Ctrl-C saves EEPROM state", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-e2e-sigint-"));
+  const sketch = join(dir, "boot-counter.ino");
+  writeFileSync(sketch, readFileSync("test/fixtures/eeprom-boot-counter.ino"));
+  compileSketch(sketch); // warm the hex cache
+  const statePath = join(dir, "boot-counter.eeprom");
+  const child = spawn(process.execPath, [cliPath, "run", sketch]);
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  const closed = new Promise<number | null>((resolve) => child.on("close", resolve));
+  const killer = setTimeout(() => child.kill("SIGINT"), 300);
+  let guardId: NodeJS.Timeout | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    guardId = setTimeout(() => reject(new Error("CLI did not exit within 2 s of SIGINT")), 2000);
+  });
+  try {
+    const code = await Promise.race([closed, guard]);
+    assert.equal(code, 0, "SIGINT must still exit 0");
+    assert.ok(stdout.includes("boot 1"), `SIGINT run: ${JSON.stringify(stdout)}`);
+    assert.ok(existsSync(statePath), "SIGINT must save EEPROM state");
+    clearTimeout(killer);
+    clearTimeout(guardId);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

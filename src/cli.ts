@@ -15,8 +15,10 @@
  */
 
 import { readFileSync } from "node:fs";
+import { dirname, basename, join } from "node:path";
 import { compileSketch } from "./compile.js";
 import { createChip } from "./chip.js";
+import { FileEEPROMBackend } from "./eepromFile.js";
 import { formatPinChange } from "./trace.js";
 import { version } from "./version.js";
 
@@ -26,6 +28,7 @@ export interface ParsedArgs {
   durationSec?: number;
   pins?: number[];
   realtime: boolean;
+  freshEeprom: boolean;
 }
 
 // Traceable pins are the Uno's digital pins D0-D13 (numbers 0-13). The
@@ -45,7 +48,7 @@ const CHUNK_SIM_MS = 50;
  */
 export function parseArgs(argv: string[]): ParsedArgs {
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
-    return { command: "help", realtime: false };
+    return { command: "help", realtime: false, freshEeprom: false };
   }
 
   const command = argv[0];
@@ -57,6 +60,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let durationSec: number | undefined;
   let pins: number[] | undefined;
   let realtime = false;
+  let freshEeprom = false;
 
   let i = 1;
   while (i < argv.length) {
@@ -64,6 +68,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
     if (arg === "--realtime") {
       realtime = true;
+      i += 1;
+      continue;
+    }
+
+    if (arg === "--fresh-eeprom") {
+      freshEeprom = true;
       i += 1;
       continue;
     }
@@ -125,7 +135,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     throw new Error(`missing sketch (usage: ardusim ${command} <sketch.ino>)`);
   }
 
-  return { command, sketch, durationSec, pins, realtime };
+  return { command, sketch, durationSec, pins, realtime, freshEeprom };
 }
 
 // ---------------------------------------------------------------------------
@@ -182,6 +192,7 @@ Run options:
   --pins <list>      trace pin transitions to stderr, e.g. --pins 13 or 9,13
                      (digital pins D0-D13 as 0-13; analog pins not in v1)
   --realtime         throttle the simulation to wall clock
+  --fresh-eeprom     start from a blank EEPROM and save nothing at exit
 
 Serial output goes to stdout; pin traces go to stderr. Timing is simulated
 chip time — millis()/delay() never consult the wall clock.
@@ -195,7 +206,12 @@ marks each line you type; piped input gets no prompt.`
 
 async function runSketch(args: ParsedArgs): Promise<void> {
   const compiled = compileSketch(args.sketch!);
-  const chip = createChip();
+  // EEPROM persistence: <sketch>.eeprom beside the sketch — loaded if it
+  // exists, saved at graceful exit (see the save rule below). --fresh-eeprom
+  // starts blank and saves nothing: pure scratch, zero side effects.
+  const eepromPath = join(dirname(args.sketch!), `${basename(args.sketch!, ".ino")}.eeprom`);
+  const eepromBackend = args.freshEeprom ? undefined : new FileEEPROMBackend(eepromPath);
+  const chip = createChip(eepromBackend === undefined ? undefined : { eepromBackend });
   chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
 
   const tracedPins = new Set(args.pins ?? []);
@@ -292,6 +308,12 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   // A dangling "> " prompt gets a newline so the shell prompt returns clean.
   if (ttyPrompt && promptPending) {
     writeStdout("\n");
+  }
+  // Save EEPROM state before exiting — both the --duration end and the Ctrl-C
+  // path converge here. Skip when the file never existed and the chip's
+  // EEPROM is still blank: an EEPROM-free sketch leaves nothing behind.
+  if (eepromBackend !== undefined && (eepromBackend.fileExisted || !eepromBackend.isBlank())) {
+    eepromBackend.save();
   }
   flushAndExit(0);
 }
