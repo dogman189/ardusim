@@ -188,7 +188,8 @@ chip time — millis()/delay() never consult the wall clock.
 
 While running, text you type (or pipe to stdin) is fed to the sketch's
 Serial input at its baud rate; Enter sends the line. Bytes typed before
-Serial.begin() arrive once the sketch listens.`
+Serial.begin() arrive once the sketch listens. Each line you send is
+marked with > in the output.`
   );
 }
 
@@ -216,6 +217,7 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   // at the sketch's baud rate. Cooked-mode stdin delivers whole lines on
   // Enter; EOF is a no-op (the run continues until --duration or Ctrl-C).
   const onStdinData = (chunk: Buffer): void => {
+    writeStdout("> "); // marks this line as user input in the output stream
     chip.writeSerialInput(chunk);
   };
   process.stdin.on("data", onStdinData);

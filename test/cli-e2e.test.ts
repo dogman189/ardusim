@@ -191,3 +191,24 @@ test("e2e: typed input arrives during a --realtime run", async () => {
   );
   assert.equal(code, 0);
 });
+
+// The > marker lands on the echo side: written when the CLI hands a stdin
+// chunk to the chip, before the sketch's echo can come back — so the marker
+// and echo share a line and user input is distinguishable from sketch output.
+test("e2e: input is marked with a > prompt so echoes are identifiable", async () => {
+  compileSketch("examples/serial-echo.ino"); // warm the hex cache
+  const child = spawn(process.execPath, [cliPath, "run", "examples/serial-echo.ino", "--duration", "5"]);
+  let stdout = "";
+  child.stdout!.setEncoding("utf8");
+  child.stdout!.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stdin!.write("hello\n");
+  child.stdin!.end();
+  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
+  assert.ok(
+    stdout.includes("> hello"),
+    `expected "> hello" (marker + echo) in stdout: ${JSON.stringify(stdout)}`,
+  );
+  assert.equal(code, 0);
+});

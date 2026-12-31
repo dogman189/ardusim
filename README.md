@@ -61,7 +61,8 @@ node dist/cli.js run examples/blink.ino --duration 3 --pins 13 2>trace.log
 the terminal — or piped to stdin — is fed to the sketch's Serial input at the
 sketch's baud rate. Enter sends the line; read it with `Serial.read()` /
 `Serial.available()`. Bytes typed before `Serial.begin()` arrive once the
-sketch starts listening.
+sketch starts listening. Each line you send is marked with `>` in the output,
+so its echo is easy to spot.
 
 ```sh
 ardusim run examples/serial-echo.ino        # type, hit Enter, watch the echo
