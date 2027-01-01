@@ -14,8 +14,10 @@
  * pending serial output is flushed before exit 0.
  */
 
-import { readFileSync } from "node:fs";
-import { dirname, basename, join } from "node:path";
+import { readFileSync, existsSync, rmSync } from "node:fs";
+import { dirname, basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import { compileSketch, type ChipName } from "./compile.js";
 import { createChip } from "./chip.js";
 import { FileEEPROMBackend } from "./eepromFile.js";
@@ -24,7 +26,7 @@ import { formatPinChange } from "./trace.js";
 import { version } from "./version.js";
 
 export interface ParsedArgs {
-  command: "run" | "compile" | "help";
+  command: "run" | "compile" | "help" | "update" | "uninstall";
   sketch?: string;
   chip: ChipName;
   durationSec?: number;
@@ -49,6 +51,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   }
 
   const command = argv[0];
+  if (command === "update" || command === "uninstall") {
+    return { command, chip: "uno", realtime: false, freshEeprom: false };
+  }
   if (command !== "run" && command !== "compile") {
     throw new Error(`unknown command "${command}" (try --help)`);
   }
@@ -193,6 +198,8 @@ function printHelp(): void {
 Usage:
   ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
   ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
+  ardusim update                       update ardusim to the latest installed ref
+  ardusim uninstall                    remove the ardusim install and symlink
   ardusim help | --help | -h           show this help
   ardusim --version | -V               print the version
 
@@ -351,6 +358,37 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   flushAndExit(0);
 }
 
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+function runInstaller(action: "update" | "uninstall"): never {
+  const installer = join(ROOT, "install.sh");
+  if (existsSync(installer)) {
+    const r = spawnSync("bash", [installer, action], { stdio: "inherit" });
+    if (r.error) {
+      console.error(`error: failed to run installer: ${r.error.message}`);
+      process.exit(1);
+    }
+    process.exit(r.status ?? 1);
+  }
+
+  // Fallback for installs without a bundled installer (should be rare): handle
+  // uninstall directly for the default location; update requires the installer.
+  const home = process.env.ARDUSIM_HOME ?? join(process.env.HOME ?? "", ".ardusim");
+  const bin = process.env.ARDUSIM_BIN_DIR ?? join(process.env.HOME ?? "", ".local", "bin");
+  const link = join(bin, "ardusim");
+
+  if (action === "uninstall") {
+    let removed = false;
+    if (existsSync(link)) { rmSync(link, { force: true }); removed = true; }
+    if (existsSync(home)) { rmSync(home, { recursive: true, force: true }); removed = true; }
+    console.log(removed ? `uninstalled ardusim (removed ${home} and ${link})` : "ardusim: nothing to uninstall");
+    process.exit(0);
+  }
+
+  console.error("error: update requires install.sh (re-run the curl installer to update)");
+  process.exit(1);
+}
+
 function messageOf(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -378,6 +416,10 @@ async function main(): Promise<void> {
     switch (args.command) {
       case "help":
         printHelp();
+        break;
+      case "update":
+      case "uninstall":
+        runInstaller(args.command);
         break;
       case "compile": {
         const { hexPath } = compileSketch(args.sketch!, args.chip);

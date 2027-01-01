@@ -146,3 +146,13 @@ test("parseArgs: --pins 14 with Uno rejected with exact Uno message (byte-identi
     },
   );
 });
+
+test("parseArgs: update command", () => {
+  const args = parseArgs(["update"]);
+  assert.equal(args.command, "update");
+});
+
+test("parseArgs: uninstall command", () => {
+  const args = parseArgs(["uninstall"]);
+  assert.equal(args.command, "uninstall");
+});
