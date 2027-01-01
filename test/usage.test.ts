@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compileSketch } from "../dist/compile.js";
-import { measureUsage, formatUsage, measureSections, formatSections } from "../dist/usage.js";
+import { measureUsage, formatUsage, measureSections, formatSections, formatChart } from "../dist/usage.js";
 import { FLASH_BYTES, SRAM_BYTES } from "../dist/chip.js";
 
 test("formats the startup usage line", () => {
@@ -92,4 +92,37 @@ test("measures the real loaded sections of a compiled sketch", () => {
   assert.ok(byName.get(".text")!.vma < 0x00800000, ".text vma should be flash");
   assert.ok(byName.get(".data")!.vma >= 0x00800000, ".data vma should be sram");
   assert.ok(byName.get(".bss")!.vma >= 0x00800000, ".bss vma should be sram");
+});
+
+// The utilization chart under the table: one 40-cell bar per memory space,
+// sections as proportional blocks, free space trailing, free bytes counted.
+// Pinned on blink's real geometry (same input as the sections test):
+// flash .text 21156 -> 25.8 -> 26 cells, .data image 72 -> 0.1 -> 0;
+// sram .data 72 -> 1.4 -> 1, .bss 194 -> 3.8 -> 4.
+test("formats the utilization chart", () => {
+  const sections = [
+    { name: ".data", size: 0x48, vma: 0x00800100, lma: 0x000052a4 },
+    { name: ".text", size: 0x52a4, vma: 0x00000000, lma: 0x00000000 },
+    { name: ".bss", size: 0xc2, vma: 0x00800148, lma: 0x00800148 },
+  ];
+  assert.equal(
+    formatChart(sections),
+    [
+      "flash |" + "█".repeat(26) + "░".repeat(14) + "| 11540 free",
+      "sram  |" + "█".repeat(5) + "░".repeat(35) + "|  1782 free",
+    ].join("\n")
+  );
+});
+
+// A section at the full chip size must not overflow the bar or push free
+// negative; a sketch with no sram sections draws an all-free sram bar.
+test("clamps an oversized flash and draws an empty sram", () => {
+  const sections = [{ name: ".text", size: FLASH_BYTES, vma: 0, lma: 0 }];
+  assert.equal(
+    formatChart(sections),
+    [
+      "flash |" + "█".repeat(40) + "|     0 free",
+      "sram  |" + "░".repeat(40) + "|  2048 free",
+    ].join("\n")
+  );
 });

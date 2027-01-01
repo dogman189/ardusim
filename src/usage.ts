@@ -143,3 +143,28 @@ export function formatSections(sections: Section[]): string {
   }
   return lines.join("\n");
 }
+
+const CHART_WIDTH = 40;
+
+/**
+ * The utilization chart, pure so tests pin the exact wording: one bar per
+ * memory space, each loaded section a block sized by its real byte count,
+ * free space trailing, and a free-byte count. The flash bar holds the
+ * sections whose image is stored in flash (LMA below the data-space base);
+ * the sram bar the sections that live in sram (VMA at or above it). A
+ * section can be in both (.data: image in flash, instance in sram) — the
+ * same arithmetic avr-size uses, so the bars and the banner agree.
+ */
+export function formatChart(sections: Section[]): string {
+  const flashSegs = sections.filter((s) => s.lma < DATA_SPACE_BASE).sort((a, b) => a.lma - b.lma);
+  const sramSegs = sections.filter((s) => s.vma >= DATA_SPACE_BASE).sort((a, b) => a.vma - b.vma);
+  const bar = (label: string, segs: Section[], total: number): string => {
+    const cells = Math.min(
+      segs.reduce((n, s) => n + Math.round((s.size / total) * CHART_WIDTH), 0),
+      CHART_WIDTH
+    );
+    const free = Math.max(total - segs.reduce((n, s) => n + s.size, 0), 0);
+    return `${label.padEnd(5)} |${"█".repeat(cells)}${"░".repeat(CHART_WIDTH - cells)}| ${String(free).padStart(5)} free`;
+  };
+  return `${bar("flash", flashSegs, FLASH_BYTES)}\n${bar("sram", sramSegs, SRAM_BYTES)}`;
+}
