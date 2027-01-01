@@ -72,6 +72,30 @@ test("eepromFile: a short file pads the remainder with 0xff", () => {
   }
 });
 
+test("eepromFile: sized backend round-trips address 4000 and saves 4096 bytes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-eeprom-"));
+  const path = join(dir, "mega.eeprom");
+  try {
+    const backend = new FileEEPROMBackend(path, 4096);
+    assert.ok(backend.isBlank());
+    backend.writeMemory(4000, 0x7e);
+    assert.equal(backend.readMemory(4000), 0x7e);
+    backend.save();
+    assert.equal(
+      readFileSync(path).length,
+      4096,
+      "save writes exactly the configured size"
+    );
+
+    const reloaded = new FileEEPROMBackend(path, 4096);
+    assert.equal(reloaded.fileExisted, true);
+    assert.equal(reloaded.readMemory(4000), 0x7e);
+    assert.equal(reloaded.readMemory(0), 0xff);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("eepromFile: a long file uses the first EEPROM_BYTES bytes", () => {
   const dir = mkdtempSync(join(tmpdir(), "ardusim-eeprom-"));
   const path = join(dir, "long.eeprom");
