@@ -45,3 +45,19 @@ test("install.sh rejects unknown action", () => {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr + r.stdout, /unknown action|usage/i);
 });
+
+test("install.sh uninstall leaves unrelated ardusim bin file in place", () => {
+  const root = mkdtempSync(join(tmpdir(), "ardusim-inst-"));
+  const home = join(root, "home", ".ardusim");
+  const bin = join(root, "bin");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(home, ".install.json"), JSON.stringify({ home, binDir: bin, ref: "r", repo: "x" }));
+  // Unrelated file (not a symlink into this install)
+  writeFileSync(join(bin, "ardusim"), "#!/bin/sh\necho other\n");
+
+  const r = run(["uninstall"], { ARDUSIM_HOME: home, ARDUSIM_BIN_DIR: bin });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(existsSync(home), false);
+  assert.equal(existsSync(join(bin, "ardusim")), true, "unrelated bin should be preserved");
+});

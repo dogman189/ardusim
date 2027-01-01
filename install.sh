@@ -50,9 +50,31 @@ do_uninstall() {
     [ -n "$mh" ] && home="$mh"
     [ -n "$mb" ] && bin="$mb"
   fi
-  rm -f "$bin/ardusim"
+
+  local link="$bin/ardusim"
+  local removed_link="no"
+  if [ -L "$link" ]; then
+    local target
+    target="$(readlink "$link" 2>/dev/null || true)"
+    case "$target" in
+      "$home"/*)
+        rm -f "$link"
+        removed_link="yes"
+        ;;
+      *)
+        log "warning: $link points to $target (not $home); leaving it in place"
+        ;;
+    esac
+  elif [ -e "$link" ]; then
+    log "warning: $link exists but is not a symlink; leaving it in place"
+  fi
+
   rm -rf "$home"
-  log "uninstalled ardusim (removed $home and $bin/ardusim)"
+  if [ "$removed_link" = "yes" ]; then
+    log "uninstalled ardusim (removed $home and $link)"
+  else
+    log "uninstalled ardusim (removed $home; $link not removed)"
+  fi
   exit 0
 }
 
@@ -101,13 +123,19 @@ fetch_source() {
 
   have curl || die "git or curl is required to install ardusim"
   have tar || die "tar is required to install ardusim without git"
-  local tmp archive extracted
+  local tmp archive extracted repo_path
+  repo_path="${ARDUSIM_REPO#https://github.com/}"
+  repo_path="${repo_path#git@github.com:}"
+  repo_path="${repo_path%.git}"
+  if [ -z "$repo_path" ] || [ "$repo_path" = "$ARDUSIM_REPO" ]; then
+    die "tarball fallback only supports GitHub repos; install git or use a GitHub ARDUSIM_REPO (got: $ARDUSIM_REPO)"
+  fi
   tmp="$(mktemp -d)"
   archive="$tmp/ardusim.tar.gz"
   log "downloading $ARDUSIM_REPO ($ARDUSIM_REF)"
-  if ! curl -fsSL "https://codeload.github.com/dogman189/ardusim/tar.gz/refs/heads/$ARDUSIM_REF" -o "$archive"; then
-    curl -fsSL "https://codeload.github.com/dogman189/ardusim/tar.gz/refs/tags/$ARDUSIM_REF" -o "$archive" \
-      || { rm -rf "$tmp"; die "failed to download ref '$ARDUSIM_REF'"; }
+  if ! curl -fsSL "https://codeload.github.com/${repo_path}/tar.gz/refs/heads/$ARDUSIM_REF" -o "$archive"; then
+    curl -fsSL "https://codeload.github.com/${repo_path}/tar.gz/refs/tags/$ARDUSIM_REF" -o "$archive" \
+      || { rm -rf "$tmp"; die "failed to download ref '$ARDUSIM_REF' from $ARDUSIM_REPO"; }
   fi
   tar -xzf "$archive" -C "$tmp"
   extracted="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
