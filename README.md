@@ -15,22 +15,45 @@ timing of a physical board.
 No GUI, no circuit editor — a CLI that runs sketches and shows you Serial
 output and pin states.
 
-## One-time setup
+## Install (Linux & macOS)
 
-Requirements: macOS on Apple Silicon, Node.js ≥ 26, Homebrew.
+Requirements: Node.js >= 26, and the AVR toolchain (`avr-gcc`, `avr-g++`, `avr-objcopy`, `avr-size`).
 
 ```sh
-# AVR toolchain (avr-gcc + avr-libc)
+curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusim/install.sh | bash
+```
+
+The installer puts `ardusim` in `~/.local/bin` and the install in `~/.ardusim` (override with `ARDUSIM_BIN_DIR` / `ARDUSIM_HOME`). Re-run it to update, or:
+
+```sh
+ardusim update
+ardusim uninstall
+# or without the CLI on PATH:
+curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusim/install.sh | bash -s -- update
+curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusim/install.sh | bash -s -- uninstall
+```
+
+If the AVR toolchain is missing, the installer prints the exact command for your platform (Homebrew on macOS; apt/dnf/pacman on Linux) and exits with a clear message.
+
+<details>
+<summary>Manual setup (from a clone)</summary>
+
+```sh
+# macOS (Homebrew)
 brew tap osx-cross/avr
 brew trust osx-cross/avr    # Homebrew refuses formulas from untrusted taps
 brew install avr-gcc
 
-# inside the repo
+# Debian/Ubuntu
+sudo apt-get install gcc-avr avr-libc binutils-avr
+
+# then, inside the repo
 npm install
 npm run build               # emits dist/ — tests and the CLI run from there
 ```
 
 Optional: `npm link` puts an `ardusim` binary on your PATH.
+</details>
 
 ## Usage
 
@@ -44,6 +67,8 @@ ardusim run <sketch.ino> [options]     compile (cached), then simulate
   --fresh-eeprom      start from a blank EEPROM and save nothing at exit
 
 ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
+ardusim update                        update to the latest installed ref
+ardusim uninstall                     remove the install and symlink
 ardusim --help | -h                    show usage
 ardusim --version | -V                 print the version
 ```
