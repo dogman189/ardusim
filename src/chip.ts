@@ -53,7 +53,8 @@ import { unoPinMap, type PortId, type UnoPin } from "./pins.js";
 const CLOCK_HZ = 16_000_000;
 const CYCLES_PER_MS = CLOCK_HZ / 1000; // 16 000 cycles per simulated millisecond
 const FLASH_WORDS = 0x4000; // 32 KB flash = 16384 words
-const SRAM_BYTES = 2048; // 328P SRAM; RAMEND = 0x8FF
+export const FLASH_BYTES = FLASH_WORDS * 2; // 328P flash, in bytes
+export const SRAM_BYTES = 2048; // 328P SRAM; RAMEND = 0x8FF
 export const EEPROM_BYTES = 1024; // 328P EEPROM
 
 export interface Chip {

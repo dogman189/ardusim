@@ -19,6 +19,7 @@ import { dirname, basename, join } from "node:path";
 import { compileSketch } from "./compile.js";
 import { createChip } from "./chip.js";
 import { FileEEPROMBackend } from "./eepromFile.js";
+import { measureUsage, formatUsage } from "./usage.js";
 import { formatPinChange } from "./trace.js";
 import { version } from "./version.js";
 
@@ -213,6 +214,15 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   const eepromBackend = args.freshEeprom ? undefined : new FileEEPROMBackend(eepromPath);
   const chip = createChip(eepromBackend === undefined ? undefined : { eepromBackend });
   chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
+
+  // Startup footprint banner: the flash and RAM the sketch occupies on the
+  // chip. Best-effort — a failed probe warns on one line and the run
+  // continues; a diagnostic never blocks the sketch's own output.
+  try {
+    writeStderr(formatUsage(measureUsage(compiled.elfPath)) + "\n");
+  } catch (e) {
+    writeStderr(`could not measure memory usage: ${messageOf(e)}\n`);
+  }
 
   const tracedPins = new Set(args.pins ?? []);
   let serialBuffer = "";

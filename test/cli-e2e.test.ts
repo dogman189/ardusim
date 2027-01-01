@@ -340,3 +340,20 @@ test("e2e: Ctrl-C saves EEPROM state", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Every run opens with its footprint on stderr: flash and RAM the sketch
+// occupies on the ATmega328P. First on stderr (before any trace lines), and
+// stdout stays the sketch's own output only.
+test("e2e: run prints the flash/ram usage banner at startup", async () => {
+  compileSketch("examples/blink.ino"); // warm the hex cache
+  const res = await runCli(["run", "examples/blink.ino", "--duration", "1"]);
+  assert.equal(res.code, 0);
+  assert.ok(
+    res.stderr.startsWith("flash: "),
+    `banner must be the first thing on stderr, got: ${JSON.stringify(res.stderr)}`
+  );
+  assert.match(
+    res.stderr,
+    /flash: \d+\/32768 bytes \(\d+%\), ram: \d+\/2048 bytes \(\d+%\)/
+  );
+});
