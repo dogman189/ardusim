@@ -50,6 +50,7 @@ import {
 } from "avr8js";
 import { decodeHex } from "./hex.js";
 import { unoPinMap, type PortId, type UnoPin } from "./pins.js";
+import { SerialPump } from "./serialPump.js";
 
 const CLOCK_HZ = 16_000_000;
 const CYCLES_PER_MS = CLOCK_HZ / 1000; // 16 000 cycles per simulated millisecond
@@ -82,11 +83,7 @@ class ChipImpl implements Chip {
   private readonly watchdog: AVRWatchdog;
 
   private serialDataCb: ((text: string) => void) | null = null;
-  // Host->chip serial input FIFO: bytes queue here until the sketch enables
-  // RX, then arrive one at a time paced at its baud rate (the emulated UART
-  // buffers no deeper). Unbounded in v1 — see the serial-input design doc.
-  private pendingInput: Uint8Array | null = null;
-  private pendingOffset = 0;
+  private readonly serialInput = new SerialPump();
   private pinChangeCb: ((pin: number, level: 0 | 1, simTimeMs: number) => void) | null = null;
 
   /** Reverse map: "D3" -> 2, "C0" -> 14, ... (port bit -> Uno pin number). */
@@ -173,7 +170,7 @@ class ChipImpl implements Chip {
       // tick() delivers at most one clock event and one interrupt per call
       // (and only while the SREG I-bit is set), matching the CPU's model.
       this.cpu.tick();
-      this.pumpSerialInput(); // no-op while the input FIFO is empty
+      this.serialInput.pump(this.usart); // no-op while the input FIFO is empty
     }
   }
 
@@ -209,40 +206,7 @@ class ChipImpl implements Chip {
   }
 
   writeSerialInput(data: Uint8Array): void {
-    if (data.length === 0) return;
-    // Copy into the chip's own buffer: stdin chunks are libuv-owned and may
-    // be reused once this call returns.
-    if (this.pendingInput === null || this.pendingOffset === this.pendingInput.length) {
-      this.pendingInput = new Uint8Array(data.length);
-      this.pendingInput.set(data);
-      this.pendingOffset = 0;
-    } else {
-      // Compact the unconsumed tail, then append.
-      const tail = this.pendingInput.subarray(this.pendingOffset);
-      const merged = new Uint8Array(tail.length + data.length);
-      merged.set(tail);
-      merged.set(data, tail.length);
-      this.pendingInput = merged;
-      this.pendingOffset = 0;
-    }
-  }
-
-  /**
-   * Feed one queued byte into the emulated USART — but only when it can take
-   * one. avr8js sets rxBusy from the moment a byte is accepted until it has
-   * been shifted in at the current baud rate, so gating on rxEnable && !rxBusy
-   * paces delivery at the sketch's baud rate and lets input written before
-   * Serial.begin() survive until the sketch listens. The empty-FIFO path is
-   * one branch: no allocation, nothing touched.
-   */
-  private pumpSerialInput(): void {
-    if (this.pendingInput === null || this.pendingOffset >= this.pendingInput.length) {
-      return;
-    }
-    if (!this.usart.rxEnable || this.usart.rxBusy) {
-      return;
-    }
-    this.usart.writeByte(this.pendingInput[this.pendingOffset++]);
+    this.serialInput.write(data);
   }
 
   onPinChange(cb: (pin: number, level: 0 | 1, simTimeMs: number) => void): void {
