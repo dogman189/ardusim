@@ -16,7 +16,7 @@
 
 import { readFileSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
-import { compileSketch } from "./compile.js";
+import { compileSketch, type ChipName } from "./compile.js";
 import { createChip } from "./chip.js";
 import { FileEEPROMBackend } from "./eepromFile.js";
 import { measureUsage, formatUsage, measureSections, formatSections, formatChart } from "./usage.js";
@@ -26,16 +26,12 @@ import { version } from "./version.js";
 export interface ParsedArgs {
   command: "run" | "compile" | "help";
   sketch?: string;
+  chip: ChipName;
   durationSec?: number;
   pins?: number[];
   realtime: boolean;
   freshEeprom: boolean;
 }
-
-// Traceable pins are the Uno's digital pins D0-D13 (numbers 0-13). The
-// analog pins (numbers 14-19) have no digital PIN register to trace in v1;
-// the rejection message says exactly that.
-const MAX_TRACED_PIN = 13;
 
 // Simulated milliseconds per run chunk. Small enough that SIGINT latency
 // stays under one chunk of wall time (~10 ms at 16 MHz), large enough that
@@ -49,7 +45,7 @@ const CHUNK_SIM_MS = 50;
  */
 export function parseArgs(argv: string[]): ParsedArgs {
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
-    return { command: "help", realtime: false, freshEeprom: false };
+    return { command: "help", chip: "uno", realtime: false, freshEeprom: false };
   }
 
   const command = argv[0];
@@ -58,8 +54,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
   }
 
   let sketch: string | undefined;
+  let chip: ChipName = "uno";
   let durationSec: number | undefined;
-  let pins: number[] | undefined;
+  let pinsRaw: { trimmed: string; pin: number }[] | undefined;
   let realtime = false;
   let freshEeprom = false;
 
@@ -79,7 +76,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
 
-    if (arg === "--duration" || arg === "--pins") {
+    if (arg === "--duration" || arg === "--pins" || arg === "--chip") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) {
         throw new Error(`${arg} requires a value`);
@@ -93,26 +90,19 @@ export function parseArgs(argv: string[]): ParsedArgs {
           );
         }
         durationSec = sec;
-      } else {
-        const parsed: number[] = [];
+      } else if (arg === "--pins") {
+        const parsed: { trimmed: string; pin: number }[] = [];
         for (const part of value.split(",")) {
           const trimmed = part.trim();
           const pin = Number(trimmed);
-          // Empty parts ("13,") would parse as pin 0 via Number("") — reject.
-          if (
-            trimmed === "" ||
-            !Number.isInteger(pin) ||
-            pin < 0 ||
-            pin > MAX_TRACED_PIN
-          ) {
-            throw new Error(
-              `pin "${trimmed}" out of range (use D0-D13 as 0-13; ` +
-                `analog-pin tracing is not supported in v1)`
-            );
-          }
-          parsed.push(pin);
+          parsed.push({ trimmed, pin });
         }
-        pins = parsed;
+        pinsRaw = parsed;
+      } else {
+        if (value !== "uno" && value !== "mega2560") {
+          throw new Error(`unknown chip "${value}" (valid: uno, mega2560)`);
+        }
+        chip = value;
       }
 
       i += 2;
@@ -136,7 +126,25 @@ export function parseArgs(argv: string[]): ParsedArgs {
     throw new Error(`missing sketch (usage: ardusim ${command} <sketch.ino>)`);
   }
 
-  return { command, sketch, durationSec, pins, realtime, freshEeprom };
+  let pins: number[] | undefined;
+  if (pinsRaw !== undefined) {
+    const maxPin = chip === "mega2560" ? 69 : 13;
+    const rangeLabel = chip === "mega2560" ? "D0-D69 as 0-69" : "D0-D13 as 0-13";
+    const parsed: number[] = [];
+    for (const { trimmed, pin } of pinsRaw) {
+      // Empty parts ("13,") would parse as pin 0 via Number("") — reject.
+      if (trimmed === "" || !Number.isInteger(pin) || pin < 0 || pin > maxPin) {
+        throw new Error(
+          `pin "${trimmed}" out of range (use ${rangeLabel}; ` +
+            `analog-pin tracing is not supported in v1)`
+        );
+      }
+      parsed.push(pin);
+    }
+    pins = parsed;
+  }
+
+  return { command, sketch, chip, durationSec, pins, realtime, freshEeprom };
 }
 
 // ---------------------------------------------------------------------------
@@ -180,18 +188,21 @@ function flushAndExit(code: number): void {
 
 function printHelp(): void {
   console.log(
-    `ardusim ${version} — Arduino sketches on a simulated ATmega328P (16 MHz)
+    `ardusim ${version} — Arduino sketches on a simulated ATmega328P / ATmega2560 (16 MHz)
 
 Usage:
   ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
-  ardusim compile <sketch.ino>         compile to Intel HEX and print the path
+  ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
   ardusim help | --help | -h           show this help
   ardusim --version | -V               print the version
+
+Options:
+  --chip <name>      target chip: uno (ATmega328P, default) or mega2560 (ATmega2560)
 
 Run options:
   --duration <sec>   stop after this many simulated seconds (default: unbounded)
   --pins <list>      trace pin transitions to stderr, e.g. --pins 13 or 9,13
-                     (digital pins D0-D13 as 0-13; analog pins not in v1)
+                     (uno: D0-D13 as 0-13; mega2560: D0-D69 as 0-69; analog pins not in v1)
   --realtime         throttle the simulation to wall clock
   --fresh-eeprom     start from a blank EEPROM and save nothing at exit
 
@@ -206,13 +217,17 @@ marks each line you type; piped input gets no prompt.`
 }
 
 async function runSketch(args: ParsedArgs): Promise<void> {
-  const compiled = compileSketch(args.sketch!);
+  const compiled = compileSketch(args.sketch!, args.chip);
   // EEPROM persistence: <sketch>.eeprom beside the sketch — loaded if it
   // exists, saved at graceful exit (see the save rule below). --fresh-eeprom
   // starts blank and saves nothing: pure scratch, zero side effects.
   const eepromPath = join(dirname(args.sketch!), `${basename(args.sketch!, ".ino")}.eeprom`);
-  const eepromBackend = args.freshEeprom ? undefined : new FileEEPROMBackend(eepromPath);
-  const chip = createChip(eepromBackend === undefined ? undefined : { eepromBackend });
+  const eepromBackend = args.freshEeprom
+    ? undefined
+    : args.chip === "mega2560"
+      ? new FileEEPROMBackend(eepromPath, 4096)
+      : new FileEEPROMBackend(eepromPath);
+  const chip = createChip({ chip: args.chip, eepromBackend });
   chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
 
   // Startup footprint: the flash and RAM the sketch occupies on the chip,
@@ -221,10 +236,12 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   // probe warns on one line and the run continues; a diagnostic never
   // blocks the sketch's own output.
   try {
+    const sizing =
+      args.chip === "mega2560" ? { flashBytes: 262144, sramBytes: 8192 } : undefined;
     const sections = measureSections(compiled.elfPath);
-    const banner = formatUsage(measureUsage(compiled.elfPath));
+    const banner = formatUsage(measureUsage(compiled.elfPath), sizing);
     const breakdown = formatSections(sections);
-    const chart = formatChart(sections);
+    const chart = formatChart(sections, sizing);
     writeStderr(`${banner}\n${breakdown}\n${chart}\n`);
   } catch (e) {
     writeStderr(`could not measure memory usage: ${messageOf(e)}\n`);
@@ -363,7 +380,7 @@ async function main(): Promise<void> {
         printHelp();
         break;
       case "compile": {
-        const { hexPath } = compileSketch(args.sketch!);
+        const { hexPath } = compileSketch(args.sketch!, args.chip);
         console.log(hexPath);
         break;
       }

@@ -92,3 +92,57 @@ test("parseArgs: freshEeprom defaults to false", () => {
   const args = parseArgs(["run", "examples/blink.ino"]);
   assert.equal(args.freshEeprom, false);
 });
+
+// --chip selects the target chip (default: uno). Mega allows pins 0-69;
+// Uno keeps the 0-13 range and its exact error message.
+test("parseArgs: chip defaults to uno", () => {
+  assert.equal(parseArgs(["run", "x.ino"]).chip, "uno");
+  assert.equal(parseArgs(["compile", "x.ino"]).chip, "uno");
+});
+
+test("parseArgs: --chip mega2560 explicit", () => {
+  const args = parseArgs(["run", "x.ino", "--chip", "mega2560"]);
+  assert.equal(args.command, "run");
+  assert.equal(args.chip, "mega2560");
+});
+
+test("parseArgs: --chip uno explicit", () => {
+  const args = parseArgs(["compile", "x.ino", "--chip", "uno"]);
+  assert.equal(args.chip, "uno");
+});
+
+test("parseArgs: --chip invalid value names valid values", () => {
+  assert.throws(
+    () => parseArgs(["run", "x.ino", "--chip", "nano"]),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return msg.includes("nano") && msg.includes("uno") && msg.includes("mega2560");
+    },
+  );
+});
+
+test("parseArgs: --pins 69 accepted with --chip mega2560", () => {
+  const args = parseArgs(["run", "x.ino", "--chip", "mega2560", "--pins", "69"]);
+  assert.deepEqual(args.pins, [69]);
+  assert.equal(args.chip, "mega2560");
+});
+
+test("parseArgs: --pins 70 rejected with mega2560 naming 0-69", () => {
+  assert.throws(
+    () => parseArgs(["run", "x.ino", "--chip", "mega2560", "--pins", "70"]),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return msg.includes("70") && msg.includes("0-69");
+    },
+  );
+});
+
+test("parseArgs: --pins 14 with Uno rejected with exact Uno message (byte-identical)", () => {
+  assert.throws(
+    () => parseArgs(["run", "x.ino", "--pins", "14"]),
+    {
+      message:
+        'pin "14" out of range (use D0-D13 as 0-13; analog-pin tracing is not supported in v1)',
+    },
+  );
+});

@@ -403,3 +403,26 @@ test("e2e: run prints the utilization chart under the sections table", async () 
   // Chart comes after the sections table.
   assert.ok(res.stderr.indexOf("sections loaded") < res.stderr.indexOf("flash |"));
 });
+
+test("e2e: compile for mega2560 prints the hex path", async () => {
+  const res = await runCli(["compile", "examples/blink.ino", "--chip", "mega2560"]);
+  assert.match(res.stdout.trim(), /sketch\.hex$/);
+  assert.equal(res.code, 0, `stderr: ${res.stderr}`);
+});
+
+test("e2e: run blink on mega2560 traces pin 13 and shows mega sizing", async () => {
+  compileSketch("examples/blink.ino", "mega2560"); // warm the hex cache
+  const res = await runCli([
+    "run",
+    "examples/blink.ino",
+    "--chip",
+    "mega2560",
+    "--duration",
+    "2",
+    "--pins",
+    "13",
+  ]);
+  assert.equal(res.code, 0, `stderr: ${res.stderr}`);
+  assert.ok(res.stderr.includes("/262144"), `expected /262144 in banner:\n${res.stderr}`);
+  assert.ok(res.stderr.includes("/8192"), `expected /8192 in banner:\n${res.stderr}`);
+});
