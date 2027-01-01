@@ -5,7 +5,7 @@
 ardusim compiles your `.ino` sketches to actual AVR machine code with avr-gcc
 (the compiler the Arduino toolchain itself uses, against a vendored copy of
 ArduinoCore-avr) and runs them on a hand-assembled, cycle-accurate AVR built
-from [avr8js](https://github.com/wokwi/avr8js) engine blocks at 16 MHz.
+from [avr8js](https://github.com/wokwi/avr8js) engine blocks at 16 MHz by default (configurable with `--clock`).
 Supported targets: **ATmega328P** (Arduino Uno, default) and **ATmega2560**
 (Arduino Mega 2560, `--chip mega2560`). Interrupts, UART, timers, ADC,
 EEPROM — all real silicon behavior, not API shims. `millis()` and `delay()`
@@ -60,13 +60,14 @@ Optional: `npm link` puts an `ardusim` binary on your PATH.
 ```
 ardusim run <sketch.ino> [options]     compile (cached), then simulate
   --chip <name>       target chip: uno (ATmega328P, default) or mega2560 (ATmega2560)
+  --clock <mhz>       CPU clock in MHz (default: 16); sets both F_CPU and simulated clock
   --duration <sec>    stop after this many simulated seconds (default: run until Ctrl-C)
   --pins <list>       trace pin transitions to stderr, e.g. --pins 13 or --pins 9,13
                       (uno: D0–D13 as 0–13; mega2560: D0–D69 as 0–69; analog pins not supported in v1)
   --realtime          throttle the simulation to wall clock
   --fresh-eeprom      start from a blank EEPROM and save nothing at exit
 
-ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
+ardusim compile <sketch.ino> [--chip <name>] [--clock <mhz>]  compile to Intel HEX and print the path
 ardusim update                        update to the latest installed ref
 ardusim uninstall                     remove the install and symlink
 ardusim --help | -h                    show usage

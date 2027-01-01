@@ -203,11 +203,11 @@ function flushAndExit(code: number): void {
 
 function printHelp(): void {
   console.log(
-    `ardusim ${version} — Arduino sketches on a simulated ATmega328P / ATmega2560 (16 MHz)
+    `ardusim ${version} — Arduino sketches on a simulated ATmega328P / ATmega2560 (default 16 MHz)
 
 Usage:
   ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
-  ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
+  ardusim compile <sketch.ino> [--chip <name>] [--clock <mhz>]  compile to Intel HEX and print the path
   ardusim update                       update ardusim to the latest installed ref
   ardusim uninstall                    remove the ardusim install and symlink
   ardusim help | --help | -h           show this help
@@ -235,7 +235,7 @@ marks each line you type; piped input gets no prompt.`
 }
 
 async function runSketch(args: ParsedArgs): Promise<void> {
-  const compiled = compileSketch(args.sketch!, args.chip);
+  const compiled = compileSketch(args.sketch!, args.chip, args.clockMhz);
   // EEPROM persistence: <sketch>.eeprom beside the sketch — loaded if it
   // exists, saved at graceful exit (see the save rule below). --fresh-eeprom
   // starts blank and saves nothing: pure scratch, zero side effects.
@@ -245,7 +245,11 @@ async function runSketch(args: ParsedArgs): Promise<void> {
     : args.chip === "mega2560"
       ? new FileEEPROMBackend(eepromPath, 4096)
       : new FileEEPROMBackend(eepromPath);
-  const chip = createChip({ chip: args.chip, eepromBackend });
+  const chip = createChip({
+    chip: args.chip,
+    eepromBackend,
+    clockHz: args.clockMhz * 1_000_000,
+  });
   chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
 
   // Startup footprint: the flash and RAM the sketch occupies on the chip,
@@ -460,7 +464,7 @@ async function main(): Promise<void> {
         runInstaller(args.command);
         break;
       case "compile": {
-        const { hexPath } = compileSketch(args.sketch!, args.chip);
+        const { hexPath } = compileSketch(args.sketch!, args.chip, args.clockMhz);
         console.log(hexPath);
         break;
       }
