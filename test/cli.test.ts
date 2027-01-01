@@ -156,3 +156,33 @@ test("parseArgs: uninstall command", () => {
   const args = parseArgs(["uninstall"]);
   assert.equal(args.command, "uninstall");
 });
+
+test("parseArgs: clock defaults to 16", () => {
+  assert.equal(parseArgs(["run", "x.ino"]).clockMhz, 16);
+  assert.equal(parseArgs(["compile", "x.ino"]).clockMhz, 16);
+});
+
+test("parseArgs: --clock sets clockMhz", () => {
+  const args = parseArgs(["run", "x.ino", "--clock", "8"]);
+  assert.equal(args.clockMhz, 8);
+});
+
+test("parseArgs: --clock works for compile", () => {
+  const args = parseArgs(["compile", "x.ino", "--clock", "20"]);
+  assert.equal(args.command, "compile");
+  assert.equal(args.clockMhz, 20);
+});
+
+test("parseArgs: rejects invalid --clock (0, -1, abc, missing)", () => {
+  for (const bad of ["0", "-1", "abc"]) {
+    assert.throws(
+      () => parseArgs(["run", "x.ino", "--clock", bad]),
+      /--clock/,
+      `clock "${bad}" should be rejected`,
+    );
+  }
+  assert.throws(
+    () => parseArgs(["run", "x.ino", "--clock"]),
+    /--clock requires a value/,
+  );
+});

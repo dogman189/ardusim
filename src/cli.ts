@@ -29,6 +29,7 @@ export interface ParsedArgs {
   command: "run" | "compile" | "help" | "update" | "uninstall";
   sketch?: string;
   chip: ChipName;
+  clockMhz: number;
   durationSec?: number;
   pins?: number[];
   realtime: boolean;
@@ -47,12 +48,12 @@ const CHUNK_SIM_MS = 50;
  */
 export function parseArgs(argv: string[]): ParsedArgs {
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
-    return { command: "help", chip: "uno", realtime: false, freshEeprom: false };
+    return { command: "help", chip: "uno", clockMhz: 16, realtime: false, freshEeprom: false };
   }
 
   const command = argv[0];
   if (command === "update" || command === "uninstall") {
-    return { command, chip: "uno", realtime: false, freshEeprom: false };
+    return { command, chip: "uno", clockMhz: 16, realtime: false, freshEeprom: false };
   }
   if (command !== "run" && command !== "compile") {
     throw new Error(`unknown command "${command}" (try --help)`);
@@ -60,6 +61,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   let sketch: string | undefined;
   let chip: ChipName = "uno";
+  let clockMhz = 16;
   let durationSec: number | undefined;
   let pinsRaw: { trimmed: string; pin: number }[] | undefined;
   let realtime = false;
@@ -81,7 +83,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
 
-    if (arg === "--duration" || arg === "--pins" || arg === "--chip") {
+    if (arg === "--duration" || arg === "--pins" || arg === "--chip" || arg === "--clock") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) {
         throw new Error(`${arg} requires a value`);
@@ -103,6 +105,14 @@ export function parseArgs(argv: string[]): ParsedArgs {
           parsed.push({ trimmed, pin });
         }
         pinsRaw = parsed;
+      } else if (arg === "--clock") {
+        const mhz = Number(value);
+        if (!Number.isFinite(mhz) || mhz <= 0) {
+          throw new Error(
+            `--clock must be a positive number of MHz; got "${value}"`
+          );
+        }
+        clockMhz = mhz;
       } else {
         if (value !== "uno" && value !== "mega2560") {
           throw new Error(`unknown chip "${value}" (valid: uno, mega2560)`);
@@ -149,7 +159,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     pins = parsed;
   }
 
-  return { command, sketch, chip, durationSec, pins, realtime, freshEeprom };
+  return { command, sketch, chip, clockMhz, durationSec, pins, realtime, freshEeprom };
 }
 
 // ---------------------------------------------------------------------------
@@ -205,6 +215,7 @@ Usage:
 
 Options:
   --chip <name>      target chip: uno (ATmega328P, default) or mega2560 (ATmega2560)
+  --clock <mhz>      CPU clock in MHz (default: 16)
 
 Run options:
   --duration <sec>   stop after this many simulated seconds (default: unbounded)
