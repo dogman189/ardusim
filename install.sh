@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ARDUSIM_HOME="${ARDUSIM_HOME:-$HOME/.ardusim}"
+ARDUSIM_BIN_DIR="${ARDUSIM_BIN_DIR:-$HOME/.local/bin}"
+ARDUSIM_REF="${ARDUSIM_REF:-2026-12-31-ardusim}"
+ARDUSIM_REPO="${ARDUSIM_REPO:-https://github.com/dogman189/ardusim.git}"
+
+log() { printf '%s\n' "ardusim: $*"; }
+die() { printf '%s\n' "ardusim: error: $*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [install|update|uninstall|--help]
+
+Commands:
+  install     Install ardusim (default). Re-running updates in place.
+  update      Update an existing install.
+  uninstall   Remove the ardusim install and symlink.
+
+Environment:
+  ARDUSIM_HOME     install dir (default: ~/.ardusim)
+  ARDUSIM_BIN_DIR  symlink dir (default: ~/.local/bin)
+  ARDUSIM_REF      git ref to install (default: 2026-12-31-ardusim)
+  ARDUSIM_REPO     git repo URL (default: https://github.com/dogman189/ardusim.git)
+EOF
+}
+
+json_field() {
+  # Flat JSON written by this script; no node/jq dependency.
+  sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$2" | head -n 1
+}
+
+write_metadata() {
+  mkdir -p "$ARDUSIM_HOME"
+  cat > "$ARDUSIM_HOME/.install.json" <<META
+{"home":"$ARDUSIM_HOME","binDir":"$ARDUSIM_BIN_DIR","ref":"$ARDUSIM_REF","repo":"$ARDUSIM_REPO"}
+META
+}
+
+do_uninstall() {
+  local home="$ARDUSIM_HOME"
+  local bin="$ARDUSIM_BIN_DIR"
+  local meta="$home/.install.json"
+  if [ -f "$meta" ]; then
+    local mh mb
+    mh="$(json_field home "$meta")"
+    mb="$(json_field binDir "$meta")"
+    [ -n "$mh" ] && home="$mh"
+    [ -n "$mb" ] && bin="$mb"
+  fi
+  rm -f "$bin/ardusim"
+  rm -rf "$home"
+  log "uninstalled ardusim (removed $home and $bin/ardusim)"
+  exit 0
+}
+
+check_node() {
+  have node || die "node is required (need node >= 26). Install Node.js, then re-run."
+  have npm || die "npm is required. Install Node.js/npm, then re-run."
+  local node_major
+  node_major="$(node -p "process.versions.node.split('.')[0]")"
+  if [ "$node_major" -lt 26 ]; then
+    die "node >= 26 required (found $(node -v))"
+  fi
+}
+
+fetch_source() {
+  if [ -d "$ARDUSIM_HOME/.git" ]; then
+    have git || die "git is required to update an existing git install"
+    log "updating source in $ARDUSIM_HOME ($ARDUSIM_REF)"
+    git -C "$ARDUSIM_HOME" fetch --depth 1 origin "$ARDUSIM_REF" 2>/dev/null || git -C "$ARDUSIM_HOME" fetch origin "$ARDUSIM_REF"
+    git -C "$ARDUSIM_HOME" reset --hard FETCH_HEAD
+    return 0
+  fi
+
+  if [ -d "$ARDUSIM_HOME" ] && [ ! -f "$ARDUSIM_HOME/package.json" ]; then
+    # Existing dir but not a valid install/source; replace it.
+    rm -rf "$ARDUSIM_HOME"
+  fi
+
+  if [ -d "$ARDUSIM_HOME" ] && [ -f "$ARDUSIM_HOME/package.json" ] && [ ! -d "$ARDUSIM_HOME/.git" ]; then
+    # Tarball-style install: replace with a fresh fetch.
+    rm -rf "$ARDUSIM_HOME"
+  fi
+
+  mkdir -p "$(dirname "$ARDUSIM_HOME")"
+
+  if have git; then
+    log "cloning $ARDUSIM_REPO ($ARDUSIM_REF)"
+    if git clone --depth 1 --branch "$ARDUSIM_REF" "$ARDUSIM_REPO" "$ARDUSIM_HOME" 2>/dev/null; then
+      :
+    else
+      rm -rf "$ARDUSIM_HOME"
+      git clone "$ARDUSIM_REPO" "$ARDUSIM_HOME"
+      git -C "$ARDUSIM_HOME" checkout "$ARDUSIM_REF"
+    fi
+    return 0
+  fi
+
+  have curl || die "git or curl is required to install ardusim"
+  have tar || die "tar is required to install ardusim without git"
+  local tmp archive extracted
+  tmp="$(mktemp -d)"
+  archive="$tmp/ardusim.tar.gz"
+  log "downloading $ARDUSIM_REPO ($ARDUSIM_REF)"
+  if ! curl -fsSL "https://codeload.github.com/dogman189/ardusim/tar.gz/refs/heads/$ARDUSIM_REF" -o "$archive"; then
+    curl -fsSL "https://codeload.github.com/dogman189/ardusim/tar.gz/refs/tags/$ARDUSIM_REF" -o "$archive" \
+      || { rm -rf "$tmp"; die "failed to download ref '$ARDUSIM_REF'"; }
+  fi
+  tar -xzf "$archive" -C "$tmp"
+  extracted="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  [ -n "$extracted" ] || { rm -rf "$tmp"; die "failed to extract source archive"; }
+  rm -rf "$ARDUSIM_HOME"
+  mv "$extracted" "$ARDUSIM_HOME"
+  rm -rf "$tmp"
+}
+
+build_install() {
+  [ -f "$ARDUSIM_HOME/package.json" ] || die "source not found at $ARDUSIM_HOME (missing package.json)"
+  log "building in $ARDUSIM_HOME"
+  (cd "$ARDUSIM_HOME" && npm install && npm run build)
+  [ -f "$ARDUSIM_HOME/dist/cli.js" ] || die "build failed: dist/cli.js not found"
+  chmod +x "$ARDUSIM_HOME/dist/cli.js"
+  mkdir -p "$ARDUSIM_BIN_DIR"
+  ln -sfn "$ARDUSIM_HOME/dist/cli.js" "$ARDUSIM_BIN_DIR/ardusim"
+  write_metadata
+}
+
+check_avr() {
+  local missing=()
+  local tool
+  for tool in avr-gcc avr-g++ avr-objcopy avr-size; do
+    have "$tool" || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "avr toolchain: found"
+    return 0
+  fi
+
+  log "AVR toolchain missing: ${missing[*]}"
+  case "$(uname -s)" in
+    Darwin)
+      log "install (macOS/Homebrew):"
+      log "  brew tap osx-cross/avr"
+      log "  brew install avr-gcc"
+      ;;
+    Linux)
+      if have apt-get; then
+        log "install (Debian/Ubuntu):"
+        log "  sudo apt-get update && sudo apt-get install -y gcc-avr avr-libc binutils-avr"
+      elif have dnf; then
+        log "install (Fedora):"
+        log "  sudo dnf install -y avr-gcc avr-libc avr-binutils"
+      elif have pacman; then
+        log "install (Arch):"
+        log "  sudo pacman -S --needed avr-gcc avr-libc avr-binutils"
+      else
+        log "install the AVR toolchain for your distro (avr-gcc, avr-libc, avr-binutils)."
+      fi
+      ;;
+  esac
+  die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain is missing (${missing[*]}). Install it with the command above, then run 'ardusim --help'."
+}
+
+main() {
+  local action="${1:-install}"
+  case "$action" in
+    --help|-h|help)
+      usage
+      exit 0
+      ;;
+    install|update|uninstall)
+      ;;
+    *)
+      usage >&2
+      die "unknown action: $action"
+      ;;
+  esac
+
+  case "$(uname -s)" in
+    Darwin|Linux) ;;
+    *)
+      die "unsupported OS: $(uname -s) (supported: macOS, Linux)"
+      ;;
+  esac
+
+  if [ "$action" = "uninstall" ]; then
+    do_uninstall
+  fi
+
+  check_node
+  fetch_source
+  build_install
+
+  case ":$PATH:" in
+    *":$ARDUSIM_BIN_DIR:"*) ;;
+    *) log "note: $ARDUSIM_BIN_DIR is not on PATH; add it to use 'ardusim' directly." ;;
+  esac
+
+  check_avr
+  log "installed ardusim to $ARDUSIM_HOME (symlink: $ARDUSIM_BIN_DIR/ardusim)"
+}
+
+main "$@"
