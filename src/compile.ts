@@ -23,15 +23,26 @@ export interface CompileResult {
   buildDir: string;
 }
 
+export type ChipName = "uno" | "mega2560";
+
+export interface ChipTarget {
+  mcu: string;
+  variantDir: string;
+}
+
 // Repo root: dist/compile.js -> .. ; src/compile.ts (node type-stripping) -> ..
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const CORE_DIR = join(ROOT, "vendor", "arduino-core", "cores", "arduino");
-const VARIANT_DIR = join(ROOT, "vendor", "arduino-core", "variants", "standard");
+const VARIANTS_DIR = join(ROOT, "vendor", "arduino-core", "variants");
 const EEPROM_LIB_DIR = join(ROOT, "vendor", "arduino-core", "libraries", "EEPROM", "src");
-const MCU = "atmega328p";
 const F_CPU = "16000000L";
 const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
+
+export const CHIP_TARGETS: Record<ChipName, ChipTarget> = {
+  uno: { mcu: "atmega328p", variantDir: join(VARIANTS_DIR, "standard") },
+  mega2560: { mcu: "atmega2560", variantDir: join(VARIANTS_DIR, "mega") },
+};
 
 // Compile + link flags — single source of truth: hashed into the build cache
 // key AND passed to avr-gcc, so a flag change always invalidates cached
@@ -39,15 +50,17 @@ const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
 // object its own section; --gc-sections lets the linker drop the Arduino
 // core code a sketch never calls — blink links ~2.4 KB of real code instead
 // of ~21 KB including unreachable tone/String/dtoa/malloc.
-const FLAGS = [
-  `-mmcu=${MCU}`,
-  "-Wall",
-  "-Os",
-  `-DF_CPU=${F_CPU}`,
-  "-ffunction-sections",
-  "-fdata-sections",
-  "-Wl,--gc-sections",
-];
+function flagsFor(target: ChipTarget): string[] {
+  return [
+    `-mmcu=${target.mcu}`,
+    "-Wall",
+    "-Os",
+    `-DF_CPU=${F_CPU}`,
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-Wl,--gc-sections",
+  ];
+}
 
 interface RunResult {
   ok: boolean;
@@ -96,22 +109,29 @@ function collectSources(dir: string, extensions: string[]): string[] {
 }
 
 /**
- * Compile a .ino sketch to Intel HEX (+ ELF) for the ATmega328P.
+ * Compile a .ino sketch to Intel HEX (+ ELF) for the selected chip target
+ * (defaults to Uno / ATmega328P).
  *
  * Results are cached under build/<sha256-of-inputs>/ : the hash covers the
  * sketch source, sibling sources in the sketch directory, the vendored core
- * version, the compiler version, and the build flags, so any edit invalidates
- * the cache.
+ * version, the compiler version, the chip target, the variant, and the build
+ * flags, so any edit or target switch invalidates the cache.
  *
  * Throws an Error containing the verbatim compiler output on failure.
  */
-export function compileSketch(sketchPath: string): CompileResult {
+export function compileSketch(
+  sketchPath: string,
+  chip: ChipName = "uno"
+): CompileResult {
   const abs = resolve(sketchPath);
   if (!abs.endsWith(".ino")) {
     throw new Error(`ardusim compiles .ino sketches; got: ${sketchPath}`);
   }
   requireTool("avr-gcc");
   requireTool("avr-objcopy");
+
+  const target = CHIP_TARGETS[chip];
+  const flags = flagsFor(target);
 
   const dir = dirname(abs);
   const base = basename(abs, ".ino");
@@ -132,7 +152,9 @@ export function compileSketch(sketchPath: string): CompileResult {
     siblings: siblings.map((f) => readFileSync(join(dir, f), "utf8")),
     coreVersion,
     gccVersion: gccVersion.output,
-    flags: FLAGS,
+    flags,
+    chip,
+    variantDir: target.variantDir,
   });
   const hash = createHash("sha256").update(payload).digest("hex").slice(0, 16);
 
@@ -157,9 +179,9 @@ export function compileSketch(sketchPath: string): CompileResult {
   ];
 
   const args = [
-    ...FLAGS,
+    ...flags,
     `-I${CORE_DIR}`,
-    `-I${VARIANT_DIR}`,
+    `-I${target.variantDir}`,
     `-I${EEPROM_LIB_DIR}`,
     `-I${dir}`,
     ...sources,

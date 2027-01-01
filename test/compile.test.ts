@@ -83,3 +83,41 @@ test("compiles a sketch using the vendored EEPROM library", () => {
   const result = compileSketch("test/fixtures/eeprom-boot-counter.ino");
   assert.ok(existsSync(result.hexPath), `hex missing at ${result.hexPath}`);
 });
+
+// Compiling for the Mega uses avr-gcc -mmcu=atmega2560 and the mega variant.
+// A 328P build of blink links ~2.4 KB; the ATmega2560 core (3-byte PCs,
+// larger vector table) links ~4.7 KB, so the footprint catches a chip
+// argument that is accepted but still compiles for the 328P.
+test("compiles blink for mega2560", () => {
+  const result = compileSketch("examples/blink.ino", "mega2560");
+  assert.ok(existsSync(result.hexPath), `hex missing at ${result.hexPath}`);
+  const hex = readFileSync(result.hexPath, "utf8");
+  assert.ok(
+    hex.startsWith(":"),
+    "hex file should start with an Intel HEX record"
+  );
+  const usage = measureUsage(result.elfPath);
+  assert.ok(
+    usage.flashUsed > 4096,
+    `mega2560 blink should link the ATmega2560 core (~4.7 KB), got ${usage.flashUsed} bytes`
+  );
+});
+
+test("uno and mega2560 builds use different cache entries", () => {
+  const uno = compileSketch("examples/blink.ino", "uno");
+  const mega = compileSketch("examples/blink.ino", "mega2560");
+  assert.notEqual(uno.hexPath, mega.hexPath, "chip must be part of the cache key");
+  assert.notEqual(uno.buildDir, mega.buildDir);
+});
+
+test("repeated mega2560 builds reuse the cache", () => {
+  const first = compileSketch("examples/blink.ino", "mega2560");
+  const second = compileSketch("examples/blink.ino", "mega2560");
+  assert.equal(first.hexPath, second.hexPath, "same chip + content → same cache dir");
+});
+
+test("default chip target is uno", () => {
+  const implicit = compileSketch("examples/blink.ino");
+  const explicit = compileSketch("examples/blink.ino", "uno");
+  assert.equal(implicit.hexPath, explicit.hexPath, "omitted chip defaults to uno");
+});
