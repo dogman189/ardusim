@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileSketch } from "../dist/compile.js";
+import { measureUsage } from "../dist/usage.js";
 
 test("compiles blink", () => {
   const result = compileSketch("examples/blink.ino");
@@ -18,6 +19,22 @@ test("compiles blink", () => {
   assert.ok(
     hex.startsWith(":"),
     "hex file should start with an Intel HEX record"
+  );
+});
+
+// The break this catches: dropping the gc-sections flags from the build
+// (or hashing anything but the flags, so a stale build gets served). blink
+// is setup/loop + digital writes + delays, yet without
+// -ffunction-sections/-fdata-sections/-Wl,--gc-sections the linker keeps
+// the whole Arduino core — ~21 KB of unreachable tone/String/dtoa/malloc.
+// With them the footprint is the sketch's own: ~2.4 KB measured, so the
+// ceiling below leaves room for toolchain drift without hiding a regression.
+test("gc-sections strips unreachable core code from blink", () => {
+  const result = compileSketch("examples/blink.ino");
+  const usage = measureUsage(result.elfPath);
+  assert.ok(
+    usage.flashUsed < 4096,
+    `blink's footprint should be the sketch's (~2.4 KB), got ${usage.flashUsed} bytes — core code is not being stripped`
   );
 });
 
