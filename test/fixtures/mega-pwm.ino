@@ -1,0 +1,8 @@
+void setup() {
+  pinMode(9, OUTPUT);
+}
+
+void loop() {
+  analogWrite(9, 200);
+  delay(10);
+}
