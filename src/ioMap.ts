@@ -125,3 +125,119 @@ export const ioMap = {
 } as const satisfies Record<string, number>;
 
 export type IoRegister = keyof typeof ioMap;
+
+/**
+ * ATmega2560 (Arduino Mega) register map — Mega-specific DATA-SPACE addresses.
+ *
+ * Same addressing convention as the 328P map above: data-space addresses from
+ * avr/include/avr/iomxx0_1.h (_SFR_IO8(n) -> n + 0x20, _SFR_MEM8(n) -> n).
+ * The 2560 keeps the 328P's low I/O layout and adds extended registers:
+ * ports H/J/K/L at 0x100-0x10B, timers 3-5 at 0x90/0xA0/0x120, USART1-3 at
+ * 0xC8/0xD0/0x130, EICRB 0x6A, and TIFR/TIMSK for all six timers.
+ */
+export const megaIoMap = {
+  // ---- External interrupts (INT0-3 on port D, INT4-7 on port E) ----
+  EICRA: 0x69,
+  EICRB: 0x6a,
+  EIMSK: 0x3d,
+  EIFR: 0x3c,
+
+  // ---- Timer interrupt flags / masks (timer blocks themselves: see below) ----
+  TIFR0: 0x35,
+  TIFR1: 0x36,
+  TIFR2: 0x37,
+  TIFR3: 0x38,
+  TIFR4: 0x39,
+  TIFR5: 0x3a,
+  TIMSK0: 0x6e,
+  TIMSK1: 0x6f,
+  TIMSK2: 0x70,
+  TIMSK3: 0x71,
+  TIMSK4: 0x72,
+  TIMSK5: 0x73,
+
+  // ---- Timer/Counter3 (16-bit) ----
+  TCCR3A: 0x90,
+  TCCR3B: 0x91,
+  TCCR3C: 0x92,
+  TCNT3L: 0x94,
+  TCNT3H: 0x95,
+  ICR3L: 0x96,
+  ICR3H: 0x97,
+  OCR3AL: 0x98,
+  OCR3AH: 0x99,
+  OCR3BL: 0x9a,
+  OCR3BH: 0x9b,
+  OCR3CL: 0x9c,
+  OCR3CH: 0x9d,
+
+  // ---- Timer/Counter4 (16-bit) ----
+  TCCR4A: 0xa0,
+  TCCR4B: 0xa1,
+  TCCR4C: 0xa2,
+  TCNT4L: 0xa4,
+  TCNT4H: 0xa5,
+  ICR4L: 0xa6,
+  ICR4H: 0xa7,
+  OCR4AL: 0xa8,
+  OCR4AH: 0xa9,
+  OCR4BL: 0xaa,
+  OCR4BH: 0xab,
+  OCR4CL: 0xac,
+  OCR4CH: 0xad,
+
+  // ---- Timer/Counter5 (16-bit) ----
+  TCCR5A: 0x120,
+  TCCR5B: 0x121,
+  TCCR5C: 0x122,
+  TCNT5L: 0x124,
+  TCNT5H: 0x125,
+  ICR5L: 0x126,
+  ICR5H: 0x127,
+  OCR5AL: 0x128,
+  OCR5AH: 0x129,
+  OCR5BL: 0x12a,
+  OCR5BH: 0x12b,
+  OCR5CL: 0x12c,
+  OCR5CH: 0x12d,
+
+  // ---- USART1 (Serial1) ----
+  UCSR1A: 0xc8,
+  UCSR1B: 0xc9,
+  UCSR1C: 0xca,
+  UBRR1L: 0xcc,
+  UBRR1H: 0xcd,
+  UDR1: 0xce,
+
+  // ---- USART2 (Serial2) ----
+  UCSR2A: 0xd0,
+  UCSR2B: 0xd1,
+  UCSR2C: 0xd2,
+  UBRR2L: 0xd4,
+  UBRR2H: 0xd5,
+  UDR2: 0xd6,
+
+  // ---- USART3 (Serial3) ----
+  UCSR3A: 0x130,
+  UCSR3B: 0x131,
+  UCSR3C: 0x132,
+  UBRR3L: 0x134,
+  UBRR3H: 0x135,
+  UDR3: 0x136,
+
+  // ---- Extended ports H, J, K, L (0x100-0x10B; no port I on the 2560) ----
+  PINH: 0x100,
+  DDRH: 0x101,
+  PORTH: 0x102,
+  PINJ: 0x103,
+  DDRJ: 0x104,
+  PORTJ: 0x105,
+  PINK: 0x106,
+  DDRK: 0x107,
+  PORTK: 0x108,
+  PINL: 0x109,
+  DDRL: 0x10a,
+  PORTL: 0x10b,
+} as const satisfies Record<string, number>;
+
+export type MegaIoRegister = keyof typeof megaIoMap;
