@@ -48,6 +48,7 @@ import {
   usart0Config,
   watchdogConfig,
 } from "avr8js";
+import { decodeHex } from "./hex.js";
 import { unoPinMap, type PortId, type UnoPin } from "./pins.js";
 
 const CLOCK_HZ = 16_000_000;
@@ -156,19 +157,13 @@ class ChipImpl implements Chip {
   }
 
   loadHex(hex: string): void {
-    // Minimal Intel HEX loader: type-00 data records only. The 328P's flash
-    // is under 64 KB, so avr-objcopy never emits extended-address records.
-    const flash = new Uint8Array(this.cpu.progMem.buffer);
-    flash.fill(0);
-    for (const line of hex.split("\n")) {
-      if (line.startsWith(":") && line.slice(7, 9) === "00") {
-        const len = parseInt(line.slice(1, 3), 16);
-        const addr = parseInt(line.slice(3, 7), 16);
-        for (let i = 0; i < len; i++) {
-          flash[addr + i] = parseInt(line.slice(9 + i * 2, 11 + i * 2), 16);
-        }
-      }
-    }
+    // Shared decoder; writes beyond this chip's flash are silently dropped,
+    // preserving the 328P loader's behavior for a 328P-sized progMem.
+    new Uint8Array(this.cpu.progMem.buffer).fill(0);
+    const decoded = decodeHex(hex);
+    this.cpu.progMem.set(
+      decoded.subarray(0, Math.min(decoded.length, this.cpu.progMem.length))
+    );
   }
 
   runForSimulatedMs(ms: number): void {
