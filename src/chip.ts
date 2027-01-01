@@ -49,7 +49,7 @@ import {
   watchdogConfig,
 } from "avr8js";
 import { decodeHex } from "./hex.js";
-import { unoPinMap, type PortId, type UnoPin } from "./pins.js";
+import { unoPinMap, type UnoPin, type UnoPortId } from "./pins.js";
 import { SerialPump } from "./serialPump.js";
 
 const CLOCK_HZ = 16_000_000;
@@ -74,7 +74,7 @@ export interface Chip {
 
 class ChipImpl implements Chip {
   private readonly cpu: CPU;
-  private readonly ports: Record<PortId, AVRIOPort>;
+  private readonly ports: Record<UnoPortId, AVRIOPort>;
   private readonly timers: AVRTimer[];
   private readonly usart: AVRUSART;
   // Kept for later tasks (e.g. driving adc.channelValues for analogRead):
