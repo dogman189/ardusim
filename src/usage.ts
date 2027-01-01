@@ -19,6 +19,13 @@ export interface Usage {
   ramUsed: number;
 }
 
+export interface Sizing {
+  flashBytes: number;
+  sramBytes: number;
+}
+
+const UNO_SIZING: Sizing = { flashBytes: FLASH_BYTES, sramBytes: SRAM_BYTES };
+
 export interface Section {
   name: string;
   size: number;
@@ -72,11 +79,14 @@ export function measureUsage(elfPath: string): Usage {
   };
 }
 
-/** The one-line banner. Pure, so tests can pin the exact wording. */
-export function formatUsage(usage: Usage): string {
-  const flashPct = Math.round((usage.flashUsed / FLASH_BYTES) * 100);
-  const ramPct = Math.round((usage.ramUsed / SRAM_BYTES) * 100);
-  return `flash: ${usage.flashUsed}/${FLASH_BYTES} bytes (${flashPct}%), ram: ${usage.ramUsed}/${SRAM_BYTES} bytes (${ramPct}%)`;
+/**
+ * The one-line banner. Pure, so tests can pin the exact wording. Defaults to
+ * the Uno (328P) sizing; other chips pass their own flash/sram totals.
+ */
+export function formatUsage(usage: Usage, sizing: Sizing = UNO_SIZING): string {
+  const flashPct = Math.round((usage.flashUsed / sizing.flashBytes) * 100);
+  const ramPct = Math.round((usage.ramUsed / sizing.sramBytes) * 100);
+  return `flash: ${usage.flashUsed}/${sizing.flashBytes} bytes (${flashPct}%), ram: ${usage.ramUsed}/${sizing.sramBytes} bytes (${ramPct}%)`;
 }
 
 // Which memory space an address lives in: at or above the data-space base
@@ -155,7 +165,7 @@ const CHART_WIDTH = 40;
  * section can be in both (.data: image in flash, instance in sram) — the
  * same arithmetic avr-size uses, so the bars and the banner agree.
  */
-export function formatChart(sections: Section[]): string {
+export function formatChart(sections: Section[], sizing: Sizing = UNO_SIZING): string {
   const flashSegs = sections.filter((s) => s.lma < DATA_SPACE_BASE).sort((a, b) => a.lma - b.lma);
   const sramSegs = sections.filter((s) => s.vma >= DATA_SPACE_BASE).sort((a, b) => a.vma - b.vma);
   const bar = (label: string, segs: Section[], total: number): string => {
@@ -166,5 +176,5 @@ export function formatChart(sections: Section[]): string {
     const free = Math.max(total - segs.reduce((n, s) => n + s.size, 0), 0);
     return `${label.padEnd(5)} |${"█".repeat(cells)}${"░".repeat(CHART_WIDTH - cells)}| ${String(free).padStart(5)} free`;
   };
-  return `${bar("flash", flashSegs, FLASH_BYTES)}\n${bar("sram", sramSegs, SRAM_BYTES)}`;
+  return `${bar("flash", flashSegs, sizing.flashBytes)}\n${bar("sram", sramSegs, sizing.sramBytes)}`;
 }

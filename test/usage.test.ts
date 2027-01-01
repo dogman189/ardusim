@@ -126,3 +126,25 @@ test("clamps an oversized flash and draws an empty sram", () => {
     ].join("\n")
   );
 });
+
+// Mega sizing (256 KB flash / 8 KB SRAM) keeps the same wording shape,
+// only the totals and percentages change; the chart cells scale to it.
+test("formats usage and chart with Mega chip sizing", () => {
+  const mega = { flashBytes: 262144, sramBytes: 8192 };
+  assert.equal(
+    formatUsage({ flashUsed: 21228, ramUsed: 266 }, mega),
+    "flash: 21228/262144 bytes (8%), ram: 266/8192 bytes (3%)"
+  );
+  const sections = [
+    { name: ".data", size: 0x48, vma: 0x00800100, lma: 0x000052a4 },
+    { name: ".text", size: 0x52a4, vma: 0x00000000, lma: 0x00000000 },
+    { name: ".bss", size: 0xc2, vma: 0x00800148, lma: 0x00800148 },
+  ];
+  assert.equal(
+    formatChart(sections, mega),
+    [
+      "flash |" + "█".repeat(3) + "░".repeat(37) + "| 240916 free",
+      "sram  |" + "█".repeat(1) + "░".repeat(39) + "|  7926 free",
+    ].join("\n")
+  );
+});
