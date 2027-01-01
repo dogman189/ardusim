@@ -131,3 +131,52 @@ test("chip: createChip with a FileEEPROMBackend reads the file's EEPROM contents
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("chip: millis() stays correct at 8 MHz when compiled for 8 MHz", () => {
+  const chip = createChip({ clockHz: 8_000_000 });
+  const hexPath = compileSketch("examples/millis-counter.ino", "uno", 8).hexPath;
+  chip.loadHex(readFileSync(hexPath, "utf8"));
+
+  const lines: number[] = [];
+  let buffer = "";
+  chip.onSerialData((text) => {
+    buffer += text;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line !== "") lines.push(Number(line));
+    }
+  });
+
+  chip.runForSimulatedMs(5000);
+
+  assert.ok(lines.length >= 4, `expected >= 4 serial lines, got ${lines.length}`);
+  assert.ok(
+    lines[0] >= 990 && lines[0] <= 1120,
+    `first millis() value ${lines[0]} outside [990, 1120]`,
+  );
+  for (let i = 1; i < lines.length; i++) {
+    const delta = lines[i] - lines[i - 1];
+    assert.ok(
+      delta >= 990 && delta <= 1120,
+      `delta between lines ${i - 1} and ${i} is ${delta}, outside [990, 1120]`,
+    );
+  }
+  // Firmware millis() must track simulated time (not run 2x fast on a 16MHz sim).
+  // Last printed line is quantized to ~1000ms intervals, so allow one interval of slack.
+  const last = lines[lines.length - 1];
+  assert.ok(
+    last >= 3900 && last <= 5600,
+    `last millis() value ${last} should be near 5000ms simulated time (clock mismatch?)`,
+  );
+  assert.ok(chip.getSimulatedMs() >= 4900 && chip.getSimulatedMs() <= 5100);
+});
+
+test("chip mega: honors configured clockHz", () => {
+  const chip = createChip({ chip: "mega2560", clockHz: 8_000_000 });
+  chip.runForSimulatedMs(1000);
+  assert.ok(chip.getSimulatedMs() >= 990 && chip.getSimulatedMs() <= 1010);
+  // 1000ms at 8MHz = 8,000,000 cycles (proves mega path used 8MHz, not 16MHz).
+  assert.equal((chip as unknown as { cpu: { cycles: number } }).cpu.cycles, 8_000_000);
+});

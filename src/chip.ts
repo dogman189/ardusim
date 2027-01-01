@@ -54,8 +54,7 @@ import { decodeHex } from "./hex.js";
 import { unoPinMap, type UnoPin, type UnoPortId } from "./pins.js";
 import { SerialPump } from "./serialPump.js";
 
-const CLOCK_HZ = 16_000_000;
-const CYCLES_PER_MS = CLOCK_HZ / 1000; // 16 000 cycles per simulated millisecond
+const DEFAULT_CLOCK_HZ = 16_000_000;
 const FLASH_WORDS = 0x4000; // 32 KB flash = 16384 words
 export const FLASH_BYTES = FLASH_WORDS * 2; // 328P flash, in bytes
 export const SRAM_BYTES = 2048; // 328P SRAM; RAMEND = 0x8FF
@@ -83,6 +82,8 @@ class ChipImpl implements Chip {
   private readonly adc: AVRADC;
   private readonly eeprom: AVREEPROM;
   private readonly watchdog: AVRWatchdog;
+  private readonly clockHz: number;
+  private readonly cyclesPerMs: number;
 
   private serialDataCb: ((text: string) => void) | null = null;
   private readonly serialInput = new SerialPump();
@@ -92,6 +93,8 @@ class ChipImpl implements Chip {
   private readonly unoPinByPortBit: Map<string, number> = new Map();
 
   constructor(options?: ChipOptions) {
+    this.clockHz = options?.clockHz ?? DEFAULT_CLOCK_HZ;
+    this.cyclesPerMs = this.clockHz / 1000;
     const progMem = new Uint16Array(FLASH_WORDS);
     this.cpu = new CPU(progMem, SRAM_BYTES);
 
@@ -134,14 +137,14 @@ class ChipImpl implements Chip {
       new AVRTimer(this.cpu, timer2Config),
     ];
 
-    this.usart = new AVRUSART(this.cpu, usart0Config, CLOCK_HZ);
+    this.usart = new AVRUSART(this.cpu, usart0Config, this.clockHz);
     this.usart.onByteTransmit = (byte) => {
       this.serialDataCb?.(String.fromCharCode(byte));
     };
 
     this.adc = new AVRADC(this.cpu, adcConfig);
-    new AVRSPI(this.cpu, spiConfig, CLOCK_HZ);
-    new AVRTWI(this.cpu, twiConfig, CLOCK_HZ);
+    new AVRSPI(this.cpu, spiConfig, this.clockHz);
+    new AVRTWI(this.cpu, twiConfig, this.clockHz);
     // The core's EEPROM library polls EEPE; without this peripheral every
     // EEPROM.read()/write() in a sketch would hang forever.
     this.eeprom = new AVREEPROM(
@@ -151,7 +154,7 @@ class ChipImpl implements Chip {
     );
 
     // The watchdog needs a clock source (its 128 kHz RC oscillator).
-    const clock = new AVRClock(this.cpu, CLOCK_HZ);
+    const clock = new AVRClock(this.cpu, this.clockHz);
     this.watchdog = new AVRWatchdog(this.cpu, watchdogConfig, clock);
   }
 
@@ -166,7 +169,7 @@ class ChipImpl implements Chip {
   }
 
   runForSimulatedMs(ms: number): void {
-    const targetCycles = this.cpu.cycles + ms * CYCLES_PER_MS;
+    const targetCycles = this.cpu.cycles + ms * this.cyclesPerMs;
     while (this.cpu.cycles < targetCycles) {
       avrInstruction(this.cpu);
       // tick() delivers at most one clock event and one interrupt per call
@@ -177,7 +180,7 @@ class ChipImpl implements Chip {
   }
 
   getSimulatedMs(): number {
-    return this.cpu.cycles / CYCLES_PER_MS;
+    return this.cpu.cycles / this.cyclesPerMs;
   }
 
   peek(addr: number): number {
@@ -235,6 +238,7 @@ class ChipImpl implements Chip {
 export interface ChipOptions {
   chip?: ChipName;
   eepromBackend?: EEPROMBackend; // injected EEPROM storage (e.g. file-backed)
+  clockHz?: number; // CPU clock in Hz (default 16_000_000)
 }
 
 export function createChip(options?: ChipOptions): Chip {

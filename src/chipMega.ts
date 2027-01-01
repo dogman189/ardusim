@@ -57,8 +57,7 @@ import { decodeHex } from "./hex.js";
 import { megaPinMap, type MegaPin, type PortId } from "./pins.js";
 import { SerialPump } from "./serialPump.js";
 
-const CLOCK_HZ = 16_000_000;
-const CYCLES_PER_MS = CLOCK_HZ / 1000; // 16 000 cycles per simulated millisecond
+const DEFAULT_CLOCK_HZ = 16_000_000;
 const FLASH_WORDS = 0x20000; // 256 KB flash = 131072 words
 const SRAM_WINDOW = 0x2100; // data window 0x2200 bytes; reset SP = 0x21FF
 const MEGA_EEPROM_BYTES = 4096;
@@ -468,6 +467,8 @@ export class MegaChipImpl implements Chip {
   private readonly adc: AVRADC;
   private readonly eeprom: AVREEPROM;
   private readonly watchdog: AVRWatchdog;
+  private readonly clockHz: number;
+  private readonly cyclesPerMs: number;
 
   private serialDataCb: ((text: string) => void) | null = null;
   private readonly serialInput = new SerialPump();
@@ -477,6 +478,8 @@ export class MegaChipImpl implements Chip {
   private readonly megaPinByPortBit: Map<string, number> = new Map();
 
   constructor(options?: ChipOptions) {
+    this.clockHz = options?.clockHz ?? DEFAULT_CLOCK_HZ;
+    this.cyclesPerMs = this.clockHz / 1000;
     this.cpu = new CPU(new Uint16Array(FLASH_WORDS), SRAM_WINDOW);
 
     // Ports first: the timer configs reference port registers for their
@@ -540,27 +543,27 @@ export class MegaChipImpl implements Chip {
       new AVRTimer(this.cpu, megaTimer5Config),
     ];
 
-    this.usart = new AVRUSART(this.cpu, megaUsart0Config, CLOCK_HZ);
+    this.usart = new AVRUSART(this.cpu, megaUsart0Config, this.clockHz);
     this.usart.onByteTransmit = (byte) => {
       this.serialDataCb?.(String.fromCharCode(byte));
     };
     // USART1-3 are instantiated for register/interrupt fidelity only: host
     // serial is USART0-only in v1, so their TX bytes go nowhere and no host
     // input is pumped into their RX paths.
-    new AVRUSART(this.cpu, megaUsart1Config, CLOCK_HZ);
-    new AVRUSART(this.cpu, megaUsart2Config, CLOCK_HZ);
-    new AVRUSART(this.cpu, megaUsart3Config, CLOCK_HZ);
+    new AVRUSART(this.cpu, megaUsart1Config, this.clockHz);
+    new AVRUSART(this.cpu, megaUsart2Config, this.clockHz);
+    new AVRUSART(this.cpu, megaUsart3Config, this.clockHz);
 
     this.adc = new AVRADC(this.cpu, megaAdcConfig);
-    new AVRSPI(this.cpu, megaSpiConfig, CLOCK_HZ);
-    new AVRTWI(this.cpu, megaTwiConfig, CLOCK_HZ);
+    new AVRSPI(this.cpu, megaSpiConfig, this.clockHz);
+    new AVRTWI(this.cpu, megaTwiConfig, this.clockHz);
     this.eeprom = new AVREEPROM(
       this.cpu,
       options?.eepromBackend ?? new EEPROMMemoryBackend(MEGA_EEPROM_BYTES),
       megaEepromConfig
     );
 
-    const clock = new AVRClock(this.cpu, CLOCK_HZ);
+    const clock = new AVRClock(this.cpu, this.clockHz);
     this.watchdog = new AVRWatchdog(this.cpu, megaWatchdogConfig, clock);
   }
 
@@ -574,7 +577,7 @@ export class MegaChipImpl implements Chip {
   }
 
   runForSimulatedMs(ms: number): void {
-    const targetCycles = this.cpu.cycles + ms * CYCLES_PER_MS;
+    const targetCycles = this.cpu.cycles + ms * this.cyclesPerMs;
     while (this.cpu.cycles < targetCycles) {
       avrInstruction(this.cpu);
       // tick() delivers at most one clock event and one interrupt per call
@@ -585,7 +588,7 @@ export class MegaChipImpl implements Chip {
   }
 
   getSimulatedMs(): number {
-    return this.cpu.cycles / CYCLES_PER_MS;
+    return this.cpu.cycles / this.cyclesPerMs;
   }
 
   peek(addr: number): number {
