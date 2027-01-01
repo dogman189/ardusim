@@ -19,7 +19,7 @@ import { dirname, basename, join } from "node:path";
 import { compileSketch } from "./compile.js";
 import { createChip } from "./chip.js";
 import { FileEEPROMBackend } from "./eepromFile.js";
-import { measureUsage, formatUsage, measureSections, formatSections } from "./usage.js";
+import { measureUsage, formatUsage, measureSections, formatSections, formatChart } from "./usage.js";
 import { formatPinChange } from "./trace.js";
 import { version } from "./version.js";
 
@@ -216,13 +216,16 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
 
   // Startup footprint: the flash and RAM the sketch occupies on the chip,
-  // then the loaded ELF sections and the memory each one lives in.
-  // Best-effort — a failed probe warns on one line and the run continues;
-  // a diagnostic never blocks the sketch's own output.
+  // then the loaded ELF sections and the memory each one lives in, then the
+  // utilization chart — one bar per memory space. Best-effort: a failed
+  // probe warns on one line and the run continues; a diagnostic never
+  // blocks the sketch's own output.
   try {
+    const sections = measureSections(compiled.elfPath);
     const banner = formatUsage(measureUsage(compiled.elfPath));
-    const breakdown = formatSections(measureSections(compiled.elfPath));
-    writeStderr(`${banner}\n${breakdown}\n`);
+    const breakdown = formatSections(sections);
+    const chart = formatChart(sections);
+    writeStderr(`${banner}\n${breakdown}\n${chart}\n`);
   } catch (e) {
     writeStderr(`could not measure memory usage: ${messageOf(e)}\n`);
   }

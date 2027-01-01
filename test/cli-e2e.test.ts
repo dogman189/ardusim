@@ -382,3 +382,24 @@ test("e2e: run prints the sections breakdown after the banner", async () => {
     "sections should come after the banner"
   );
 });
+
+// The chart sits under the banner and table, and its numbers must reconcile
+// with the banner's: used bytes + free bytes = the chip total, for both
+// spaces. The bar itself is 40 cells.
+test("e2e: run prints the utilization chart under the sections table", async () => {
+  compileSketch("examples/blink.ino"); // warm the hex cache
+  const res = await runCli(["run", "examples/blink.ino", "--duration", "1"]);
+  assert.equal(res.code, 0);
+  const flashBar = res.stderr.match(/^flash \|(.{40})\| +(\d+) free$/m);
+  assert.ok(flashBar, `flash chart line missing, got: ${JSON.stringify(res.stderr)}`);
+  const flashBanner = res.stderr.match(/flash: (\d+)\/32768 bytes/);
+  assert.ok(flashBanner, "flash banner line missing");
+  assert.equal(Number(flashBanner[1]) + Number(flashBar[2]), 32768);
+  const sramBar = res.stderr.match(/^sram  \|(.{40})\| +(\d+) free$/m);
+  assert.ok(sramBar, "sram chart line missing");
+  const ramBanner = res.stderr.match(/ram: (\d+)\/2048 bytes/);
+  assert.ok(ramBanner, "ram banner line missing");
+  assert.equal(Number(ramBanner[1]) + Number(sramBar[2]), 2048);
+  // Chart comes after the sections table.
+  assert.ok(res.stderr.indexOf("sections loaded") < res.stderr.indexOf("flash |"));
+});
