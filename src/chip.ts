@@ -48,6 +48,8 @@ import {
   usart0Config,
   watchdogConfig,
 } from "avr8js";
+import type { ChipName } from "./compile.js";
+import { MegaChipImpl } from "./chipMega.js";
 import { decodeHex } from "./hex.js";
 import { unoPinMap, type UnoPin, type UnoPortId } from "./pins.js";
 import { SerialPump } from "./serialPump.js";
@@ -231,9 +233,13 @@ class ChipImpl implements Chip {
 }
 
 export interface ChipOptions {
+  chip?: ChipName;
   eepromBackend?: EEPROMBackend; // injected EEPROM storage (e.g. file-backed)
 }
 
 export function createChip(options?: ChipOptions): Chip {
+  if (options?.chip === "mega2560") {
+    return new MegaChipImpl(options);
+  }
   return new ChipImpl(options);
 }
