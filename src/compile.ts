@@ -16,6 +16,7 @@ import {
 import { dirname, join, resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preprocessIno } from "./ino.js";
+import { measureUsage } from "./usage.js";
 
 export interface CompileResult {
   hexPath: string;
@@ -42,6 +43,11 @@ const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
 export const CHIP_TARGETS: Record<ChipName, ChipTarget> = {
   uno: { mcu: "atmega328p", variantDir: join(VARIANTS_DIR, "standard") },
   mega2560: { mcu: "atmega2560", variantDir: join(VARIANTS_DIR, "mega") },
+};
+
+const CHIP_SRAM_BYTES: Record<ChipName, number> = {
+  uno: 2048,
+  mega2560: 8192,
 };
 
 // Compile + link flags — single source of truth: hashed into the build cache
@@ -191,13 +197,68 @@ export function compileSketch(
 
   const r = run("avr-gcc", args);
   if (!r.ok) {
-    throw new Error(
-      `avr-gcc failed to compile ${sketchPath}:\n${r.output}`
-    );
+    throw new Error(formatCompileError(sketchPath, r.output, chip));
   }
+
+  // Some avr-ld versions/toolchains link successfully even when .data/.bss do
+  // not fit in SRAM, producing a broken binary instead of an error. Catch that
+  // here so we always fail safely with a clear message.
+  try {
+    const usage = measureUsage(elfPath);
+    const limit = CHIP_SRAM_BYTES[chip];
+    if (usage.ramUsed > limit) {
+      const hint =
+        chip === "uno"
+          ? "Try: --chip mega2560 (8 KB SRAM), or reduce global/static memory usage (large arrays, buffers, String)."
+          : "Reduce global/static memory usage (large arrays, buffers, String).";
+      throw new Error(
+        `Sketch uses too much RAM for ${chip}: ${usage.ramUsed} bytes used, ${limit} bytes available.\n${hint}`
+      );
+    }
+  } catch (e) {
+    // Re-throw our own RAM overflow message; ignore probe failures.
+    if (e instanceof Error && /too much RAM for/i.test(e.message)) throw e;
+  }
+
   const o = run("avr-objcopy", ["-O", "ihex", elfPath, hexPath]);
   if (!o.ok) {
     throw new Error(`avr-objcopy failed:\n${o.output}`);
   }
   return { hexPath, elfPath, buildDir };
+}
+
+function formatCompileError(sketchPath: string, output: string, chip: ChipName): string {
+  const ramOverflow =
+    (/region [`']data[`']|section [`']\.bss[`']|section [`']\.data[`']|section [`']\.noinit[`']/i.test(
+      output
+    ) &&
+      /not within region|will not fit in region|overflowed by/i.test(output)) ||
+    /ld returned 1 exit status/i.test(output) && /region [`']data[`']/i.test(output);
+
+  if (ramOverflow) {
+    const limit = chip === "mega2560" ? "8 KB" : "2 KB";
+    const hint =
+      chip === "uno"
+        ? "Try: --chip mega2560 (8 KB SRAM), or reduce global/static memory usage (large arrays, buffers, String)."
+        : "Reduce global/static memory usage (large arrays, buffers, String).";
+    return (
+      `Sketch uses too much RAM for ${chip} (${limit} SRAM available).\n` +
+      `${hint}\n\n` +
+      `avr-gcc output:\n${output}`
+    );
+  }
+
+  const flashOverflow =
+    /region [`']text[`']/i.test(output) &&
+    /not within region|will not fit in region|overflowed by/i.test(output);
+  if (flashOverflow) {
+    const limit = chip === "mega2560" ? "256 KB" : "32 KB";
+    return (
+      `Sketch uses too much flash for ${chip} (${limit} flash available).\n` +
+      `Reduce program size or use a larger board.\n\n` +
+      `avr-gcc output:\n${output}`
+    );
+  }
+
+  return `avr-gcc failed to compile ${sketchPath}:\n${output}`;
 }

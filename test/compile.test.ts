@@ -48,6 +48,19 @@ test("surfaces compiler errors verbatim", () => {
   );
 });
 
+test("reports RAM overflow with a clear message and mega2560 hint for uno", () => {
+  assert.throws(
+    () => compileSketch("test/fixtures/ram-overflow.ino", "uno"),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /too much RAM for uno/i);
+      assert.match(err.message, /--chip mega2560/);
+      assert.match(err.message, /2048 bytes available/);
+      return true;
+    }
+  );
+});
+
 test("auto-prototypes late definitions", () => {
   const result = compileSketch("test/fixtures/late-definition.ino");
   assert.ok(existsSync(result.hexPath), `hex missing at ${result.hexPath}`);
