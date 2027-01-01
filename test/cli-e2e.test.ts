@@ -357,3 +357,28 @@ test("e2e: run prints the flash/ram usage banner at startup", async () => {
     /flash: \d+\/32768 bytes \(\d+%\), ram: \d+\/2048 bytes \(\d+%\)/
   );
 });
+
+// Right under the banner comes the sections breakdown: the ELF sections
+// that occupy the chip, with the flash/sram each lives in. The banner still
+// leads; stdout stays the sketch's own output only.
+test("e2e: run prints the sections breakdown after the banner", async () => {
+  compileSketch("examples/blink.ino"); // warm the hex cache
+  const res = await runCli(["run", "examples/blink.ino", "--duration", "1"]);
+  assert.equal(res.code, 0);
+  assert.ok(
+    res.stderr.includes("sections loaded into the chip:"),
+    `sections header missing, got: ${JSON.stringify(res.stderr)}`
+  );
+  // ".text" and "sram" appear only in the sections block, not the banner.
+  assert.ok(res.stderr.includes(".text"), "sections should list .text");
+  assert.ok(res.stderr.includes("sram"), "sections should label sram sections");
+  // The usage banner still comes first.
+  assert.ok(
+    res.stderr.startsWith("flash: "),
+    `banner must still lead, got: ${JSON.stringify(res.stderr)}`
+  );
+  assert.ok(
+    res.stderr.indexOf("sections loaded") > res.stderr.indexOf("flash:"),
+    "sections should come after the banner"
+  );
+});

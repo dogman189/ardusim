@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { compileSketch } from "../dist/compile.js";
-import { measureUsage, formatUsage } from "../dist/usage.js";
+import { measureUsage, formatUsage, measureSections, formatSections } from "../dist/usage.js";
 import { FLASH_BYTES, SRAM_BYTES } from "../dist/chip.js";
 
 test("formats the startup usage line", () => {
@@ -43,4 +43,53 @@ test("measureUsage throws on a file avr-size cannot read", () => {
     assert.ok(err instanceof Error);
     return err.message.length > 0;
   });
+});
+
+// The sections breakdown printed under the banner: which ELF sections
+// occupy the chip, and where. formatSections is pure — the exact wording
+// is pinned here, using blink's real section geometry (text 0x52a4, data
+// 0x48 @ sram 0x0100 stored in flash 0x52a4, bss 0xc2 @ sram 0x0148).
+// The formatter sorts by address, so the input order below (avr-objdump's
+// .data/.text/.bss) does not matter.
+test("formats the sections breakdown", () => {
+  const sections = [
+    { name: ".data", size: 0x48, vma: 0x00800100, lma: 0x000052a4 },
+    { name: ".text", size: 0x52a4, vma: 0x00000000, lma: 0x00000000 },
+    { name: ".bss", size: 0xc2, vma: 0x00800148, lma: 0x00800148 },
+  ];
+  assert.equal(
+    formatSections(sections),
+    [
+      "sections loaded into the chip:",
+      "  .text  21156 bytes  flash @ 0x0000",
+      "  .data     72 bytes  sram  @ 0x0100  (stored in flash @ 0x52a4)",
+      "  .bss     194 bytes  sram  @ 0x0148",
+    ].join("\n")
+  );
+});
+
+// measureSections parses real avr-objdump -h output: the three loaded
+// sections are present with positive sizes, the ALLOC filter drops the
+// debug/metadata sections that never load, and the VMA separates flash
+// (.text) from sram (.data/.bss).
+test("measures the real loaded sections of a compiled sketch", () => {
+  const blink = compileSketch("examples/blink.ino");
+  const sections = measureSections(blink.elfPath);
+  const byName = new Map(sections.map((s) => [s.name, s]));
+
+  assert.ok(byName.has(".text"), ".text should be listed");
+  assert.ok(byName.has(".data"), ".data should be listed");
+  assert.ok(byName.has(".bss"), ".bss should be listed");
+  assert.ok(byName.get(".text")!.size > 0, ".text size should be positive");
+  assert.ok(byName.get(".data")!.size > 0, ".data size should be positive");
+  assert.ok(byName.get(".bss")!.size > 0, ".bss size should be positive");
+
+  // The ALLOC filter: sections that never load must not be listed.
+  assert.ok(!byName.has(".debug_info"), ".debug_info should be filtered out");
+  assert.ok(!byName.has(".comment"), ".comment should be filtered out");
+
+  // flash vs sram, from the VMA: .text is flash, .data/.bss are sram.
+  assert.ok(byName.get(".text")!.vma < 0x00800000, ".text vma should be flash");
+  assert.ok(byName.get(".data")!.vma >= 0x00800000, ".data vma should be sram");
+  assert.ok(byName.get(".bss")!.vma >= 0x00800000, ".bss vma should be sram");
 });
