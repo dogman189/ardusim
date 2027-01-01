@@ -2,4 +2,4 @@ ArduinoCore-avr release tag: 1.8.8
 commit: 86df345b3cf46754a5db38fb983ec2808ce31303
 source: https://github.com/arduino/ArduinoCore-avr
 retrieved: 2026-12-31
-included: cores/arduino + variants/standard + libraries/EEPROM/src only (ardusim vendored subset)
+included: cores/arduino + all variants + libraries/EEPROM/src (ardusim vendored subset)

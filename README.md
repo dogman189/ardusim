@@ -1,14 +1,16 @@
 # ardusim
 
-**Real Arduino machine code on an emulated ATmega328P — behaves like a physical Uno.**
+**Real Arduino machine code on an emulated ATmega328P or ATmega2560 — behaves like a physical board.**
 
 ardusim compiles your `.ino` sketches to actual AVR machine code with avr-gcc
 (the compiler the Arduino toolchain itself uses, against a vendored copy of
-ArduinoCore-avr) and runs them on a hand-assembled, cycle-accurate ATmega328P
-built from [avr8js](https://github.com/wokwi/avr8js) engine blocks at 16 MHz.
-Interrupts, UART, timers, ADC, EEPROM — all real silicon behavior, not API
-shims. `millis()` and `delay()` are driven by simulated chip cycles, never the
-wall clock: a sketch sees the timing of a physical Uno.
+ArduinoCore-avr) and runs them on a hand-assembled, cycle-accurate AVR built
+from [avr8js](https://github.com/wokwi/avr8js) engine blocks at 16 MHz.
+Supported targets: **ATmega328P** (Arduino Uno, default) and **ATmega2560**
+(Arduino Mega 2560, `--chip mega2560`). Interrupts, UART, timers, ADC,
+EEPROM — all real silicon behavior, not API shims. `millis()` and `delay()`
+are driven by simulated chip cycles, never the wall clock: a sketch sees the
+timing of a physical board.
 
 No GUI, no circuit editor — a CLI that runs sketches and shows you Serial
 output and pin states.
@@ -34,13 +36,14 @@ Optional: `npm link` puts an `ardusim` binary on your PATH.
 
 ```
 ardusim run <sketch.ino> [options]     compile (cached), then simulate
+  --chip <name>       target chip: uno (ATmega328P, default) or mega2560 (ATmega2560)
   --duration <sec>    stop after this many simulated seconds (default: run until Ctrl-C)
   --pins <list>       trace pin transitions to stderr, e.g. --pins 13 or --pins 9,13
-                      (digital pins D0–D13 as 0–13; analog pins not supported in v1)
+                      (uno: D0–D13 as 0–13; mega2560: D0–D69 as 0–69; analog pins not supported in v1)
   --realtime          throttle the simulation to wall clock
   --fresh-eeprom      start from a blank EEPROM and save nothing at exit
 
-ardusim compile <sketch.ino>           compile to Intel HEX and print the path
+ardusim compile <sketch.ino> [--chip <name>]  compile to Intel HEX and print the path
 ardusim --help | -h                    show usage
 ardusim --version | -V                 print the version
 ```
@@ -70,7 +73,9 @@ sketch's baud rate. Enter sends the line; read it with `Serial.read()` /
 `Serial.available()`. Bytes typed before `Serial.begin()` arrive once the
 sketch starts listening. On a terminal, a `>` prompt sits where you type —
 redrawn after each line's response — so your input lines are easy to spot;
-piped stdin gets no prompt, so captured output stays clean.
+piped stdin gets no prompt, so captured output stays clean. Host I/O is wired
+to **Serial0/USART0** only (v1): on the Mega, Serial1–Serial3 are simulated at
+chip level but their TX bytes are not surfaced to the host.
 
 ```sh
 ardusim run examples/serial-echo.ino        # type, hit Enter, watch the echo
@@ -108,7 +113,7 @@ recorded in `vendor/VERSION`) and every compile happens locally with avr-gcc.
 
 - **ardusim** — MIT (see `LICENSE`).
 - **Vendored Arduino core** — LGPL-2.1-or-later; ArduinoCore-avr 1.8.8,
-  subset `cores/arduino` + `variants/standard` + `libraries/EEPROM/src` (see
+  subset `cores/arduino` + all variants + `libraries/EEPROM/src` (see
   `vendor/arduino-core/NOTICE`). Firmware compiled from sketches links against
   the LGPL core.
 - **avr8js** — MIT (https://github.com/wokwi/avr8js).

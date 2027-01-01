@@ -7,7 +7,7 @@ microcontrollers:
   Source:  https://github.com/arduino/ArduinoCore-avr
   Release: 1.8.8 (commit 86df345b3cf46754a5db38fb983ec2808ce31303)
   Taken:   2026-12-31
-  Subset:  cores/arduino, variants/standard, and libraries/EEPROM/src only
+  Subset:  cores/arduino, all variants, and libraries/EEPROM/src
 
 The Arduino core is licensed under the GNU Lesser General Public License,
 version 2.1 or later (LGPL-2.1-or-later). Every source file in this
