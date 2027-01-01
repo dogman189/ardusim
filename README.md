@@ -33,7 +33,7 @@ curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusi
 curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusim/install.sh | bash -s -- uninstall
 ```
 
-If the AVR toolchain is missing, the installer prints the exact command for your platform (Homebrew on macOS; apt/dnf/pacman on Linux) and exits with a clear message.
+If the AVR toolchain is missing, the installer attempts to install it automatically (Homebrew on macOS; apt/dnf/pacman on Linux, via `sudo` when needed). If automatic install isn't possible, it prints the exact command and exits with a clear message.
 
 <details>
 <summary>Manual setup (from a clone)</summary>

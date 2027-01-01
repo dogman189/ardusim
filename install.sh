@@ -168,28 +168,58 @@ check_avr() {
   fi
 
   log "AVR toolchain missing: ${missing[*]}"
+
   case "$(uname -s)" in
     Darwin)
-      log "install (macOS/Homebrew):"
-      log "  brew tap osx-cross/avr"
-      log "  brew install avr-gcc"
+      if have brew; then
+        log "installing AVR toolchain via Homebrew (osx-cross/avr)..."
+        brew tap osx-cross/avr
+        brew install avr-gcc
+      else
+        log "Homebrew not found. Install it, then run:"
+        log "  brew tap osx-cross/avr"
+        log "  brew install avr-gcc"
+        die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain is missing (${missing[*]})."
+      fi
       ;;
     Linux)
+      local SUDO=()
+      if [ "$(id -u)" -ne 0 ]; then
+        if have sudo; then
+          SUDO=(sudo)
+        else
+          log "sudo is required to install system packages automatically."
+          die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain is missing (${missing[*]}). Re-run as root or install avr-gcc/avr-libc manually."
+        fi
+      fi
       if have apt-get; then
-        log "install (Debian/Ubuntu):"
-        log "  sudo apt-get update && sudo apt-get install -y gcc-avr avr-libc binutils-avr"
+        log "installing AVR toolchain via apt..."
+        "${SUDO[@]}" apt-get update
+        "${SUDO[@]}" apt-get install -y gcc-avr avr-libc binutils-avr
       elif have dnf; then
-        log "install (Fedora):"
-        log "  sudo dnf install -y avr-gcc avr-libc avr-binutils"
+        log "installing AVR toolchain via dnf..."
+        "${SUDO[@]}" dnf install -y avr-gcc avr-libc avr-binutils
       elif have pacman; then
-        log "install (Arch):"
-        log "  sudo pacman -S --needed avr-gcc avr-libc avr-binutils"
+        log "installing AVR toolchain via pacman..."
+        "${SUDO[@]}" pacman -S --needed --noconfirm avr-gcc avr-libc avr-binutils
       else
-        log "install the AVR toolchain for your distro (avr-gcc, avr-libc, avr-binutils)."
+        log "no supported package manager found (need apt-get, dnf, or pacman)."
+        log "install avr-gcc, avr-libc, and avr-binutils for your distro, then re-run."
+        die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain is missing (${missing[*]})."
       fi
       ;;
   esac
-  die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain is missing (${missing[*]}). Install it with the command above, then run 'ardusim --help'."
+
+  missing=()
+  for tool in avr-gcc avr-g++ avr-objcopy avr-size; do
+    have "$tool" || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "avr toolchain: installed"
+    return 0
+  fi
+
+  die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain install did not provide: ${missing[*]}"
 }
 
 main() {
