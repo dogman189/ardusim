@@ -37,7 +37,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CORE_DIR = join(ROOT, "vendor", "arduino-core", "cores", "arduino");
 const VARIANTS_DIR = join(ROOT, "vendor", "arduino-core", "variants");
 const EEPROM_LIB_DIR = join(ROOT, "vendor", "arduino-core", "libraries", "EEPROM", "src");
-const F_CPU = "16000000L";
+const DEFAULT_CLOCK_MHZ = 16;
 const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
 
 export const CHIP_TARGETS: Record<ChipName, ChipTarget> = {
@@ -56,12 +56,12 @@ const CHIP_SRAM_BYTES: Record<ChipName, number> = {
 // object its own section; --gc-sections lets the linker drop the Arduino
 // core code a sketch never calls — blink links ~2.4 KB of real code instead
 // of ~21 KB including unreachable tone/String/dtoa/malloc.
-function flagsFor(target: ChipTarget): string[] {
+function flagsFor(target: ChipTarget, fCpu: string): string[] {
   return [
     `-mmcu=${target.mcu}`,
     "-Wall",
     "-Os",
-    `-DF_CPU=${F_CPU}`,
+    `-DF_CPU=${fCpu}`,
     "-ffunction-sections",
     "-fdata-sections",
     "-Wl,--gc-sections",
@@ -127,7 +127,8 @@ function collectSources(dir: string, extensions: string[]): string[] {
  */
 export function compileSketch(
   sketchPath: string,
-  chip: ChipName = "uno"
+  chip: ChipName = "uno",
+  clockMhz: number = DEFAULT_CLOCK_MHZ
 ): CompileResult {
   const abs = resolve(sketchPath);
   if (!abs.endsWith(".ino")) {
@@ -137,7 +138,8 @@ export function compileSketch(
   requireTool("avr-objcopy");
 
   const target = CHIP_TARGETS[chip];
-  const flags = flagsFor(target);
+  const fCpu = `${Math.round(clockMhz * 1_000_000)}L`;
+  const flags = flagsFor(target, fCpu);
 
   const dir = dirname(abs);
   const base = basename(abs, ".ino");
@@ -160,6 +162,7 @@ export function compileSketch(
     gccVersion: gccVersion.output,
     flags,
     chip,
+    clockMhz,
     variantDir: target.variantDir,
   });
   const hash = createHash("sha256").update(payload).digest("hex").slice(0, 16);

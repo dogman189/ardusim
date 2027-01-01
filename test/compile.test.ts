@@ -134,3 +134,14 @@ test("default chip target is uno", () => {
   const explicit = compileSketch("examples/blink.ino", "uno");
   assert.equal(implicit.hexPath, explicit.hexPath, "omitted chip defaults to uno");
 });
+
+test("cache key differs when clock differs", () => {
+  const at16 = compileSketch("examples/blink.ino", "uno", 16);
+  const at8 = compileSketch("examples/blink.ino", "uno", 8);
+  assert.notEqual(
+    at16.hexPath,
+    at8.hexPath,
+    "different clock should produce a different cached build"
+  );
+  assert.ok(existsSync(at8.hexPath), `hex missing at ${at8.hexPath}`);
+});
