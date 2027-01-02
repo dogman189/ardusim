@@ -85,6 +85,7 @@ export class RenesasQemuChip implements Chip {
     timer: NodeJS.Timeout;
   } | null = null;
   private monitorConnectPromise: Promise<void> | null = null;
+  private monitorConnecting = false;
   private monitorQueue: Promise<unknown> = Promise.resolve();
   private pinLevels = new Map<number, 0 | 1>();
 
@@ -239,7 +240,7 @@ export class RenesasQemuChip implements Chip {
 
   onPinChange(cb: (pin: number, level: 0 | 1, simTimeMs: number) => void): void {
     this.pinChangeCb = cb;
-    // Task 5 will poll GPIO via monitor and emit changes.
+    // GPIO transitions are emitted by pollPins() at run chunk boundaries.
   }
 
   getSimulatedMs(): number {
@@ -274,10 +275,12 @@ export class RenesasQemuChip implements Chip {
     }
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.monitorPending && this.monitorPending.timer === timer) {
-          this.monitorPending = null;
+        if (this.monitorPending?.timer === timer) {
+          // Desynced: a late response may arrive after timeout. Drop the whole
+          // monitor connection/buffer so stale data cannot be parsed as the
+          // next command's reply.
+          this.dropMonitorConnection(new Error("qemu monitor timeout"));
         }
-        reject(new Error("qemu monitor timeout"));
       }, timeoutMs);
       this.monitorPending = { resolve, reject, timer };
       this.drainMonitor();
@@ -292,7 +295,8 @@ export class RenesasQemuChip implements Chip {
       return !!this.monitorSocket && !this.monitorSocket.destroyed;
     }
     const sockPath = this.monitorSockPath;
-    this.monitorConnectPromise = (async () => {
+    this.monitorConnecting = true;
+    const connectPromise = (async () => {
       const s = createConnection(sockPath);
       s.setEncoding("utf8");
       await new Promise<void>((resolve, reject) => {
@@ -305,19 +309,12 @@ export class RenesasQemuChip implements Chip {
         this.drainMonitor();
       });
       s.on("error", (err) => {
-        if (this.monitorPending) {
-          const p = this.monitorPending; this.monitorPending = null;
-          clearTimeout(p.timer);
-          p.reject(err instanceof Error ? err : new Error(String(err)));
-        }
+        if (this.monitorSocket !== s) return;
+        this.dropMonitorConnection(err instanceof Error ? err : new Error(String(err)));
       });
       s.on("close", () => {
-        if (this.monitorSocket === s) this.monitorSocket = null;
-        if (this.monitorPending) {
-          const p = this.monitorPending; this.monitorPending = null;
-          clearTimeout(p.timer);
-          p.reject(new Error("qemu monitor socket closed"));
-        }
+        if (this.monitorSocket !== s) return;
+        this.dropMonitorConnection(new Error("qemu monitor socket closed"));
       });
       this.monitorSocket = s;
       this.monitorBuf = "";
@@ -325,17 +322,23 @@ export class RenesasQemuChip implements Chip {
       try {
         await this.waitForMonitorPrompt(1500);
       } catch {
-        // Ignore; next command will attempt to resync.
+        // If banner/prompt wait timed out, dropMonitorConnection() already
+        // cleared socket+buffer. Leave connect as failed so caller can retry.
+        if (!this.monitorSocket || this.monitorSocket.destroyed) {
+          throw new Error("qemu monitor banner/prompt not received");
+        }
       }
     })();
+    this.monitorConnectPromise = connectPromise;
     try {
-      await this.monitorConnectPromise;
+      await connectPromise;
       return !!this.monitorSocket && !this.monitorSocket.destroyed;
     } catch {
-      this.monitorSocket = null;
+      if (this.monitorSocket && this.monitorSocket.destroyed) this.monitorSocket = null;
       return false;
     } finally {
-      if (!this.monitorSocket || this.monitorSocket.destroyed) {
+      this.monitorConnecting = false;
+      if (this.monitorConnectPromise === connectPromise && (!this.monitorSocket || this.monitorSocket.destroyed)) {
         this.monitorConnectPromise = null;
       }
     }
@@ -349,7 +352,16 @@ export class RenesasQemuChip implements Chip {
       }
       const s = this.monitorSocket;
       const replyPromise = this.waitForMonitorPrompt(timeoutMs);
-      s.write(cmd + "\n");
+      try {
+        s.write(cmd + "\n");
+      } catch (err) {
+        const e = err instanceof Error ? err : new Error(String(err));
+        // Write failed: clear the orphaned prompt wait and drop the desynced
+        // connection so stale buffer data cannot be parsed later.
+        this.dropMonitorConnection(e);
+        await replyPromise.catch(() => undefined);
+        throw e;
+      }
       return await replyPromise;
     };
     const queued = this.monitorQueue.then(run, run);
@@ -483,25 +495,27 @@ export class RenesasQemuChip implements Chip {
     }
   }
 
-  private disconnectMonitor(): void {
+  private dropMonitorConnection(err?: Error): void {
     const s = this.monitorSocket;
     this.monitorSocket = null;
-    this.monitorConnectPromise = null;
+    if (!this.monitorConnecting) {
+      this.monitorConnectPromise = null;
+    }
     this.monitorBuf = "";
-    if (this.monitorPending) {
-      const p = this.monitorPending;
-      this.monitorPending = null;
-      clearTimeout(p.timer);
-      // Rejecting is safe; callers also catch.
-      p.reject(new Error("qemu monitor disconnected"));
+    const pending = this.monitorPending;
+    this.monitorPending = null;
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending.reject(err ?? new Error("qemu monitor disconnected"));
     }
     if (s) {
+      s.removeAllListeners();
       try { s.destroy(); } catch { /* ignore */ }
     }
   }
 
   private cleanupSocket(): void {
-    this.disconnectMonitor();
+    this.dropMonitorConnection();
     if (this.monitorSockPath) {
       try { rmSync(this.monitorSockPath, { force: true }); } catch { /* ignore */ }
       this.monitorSockPath = null;
