@@ -48,6 +48,8 @@ curl -fsSL https://raw.githubusercontent.com/dogman189/ardusim/2026-12-31-ardusi
 
 If the AVR toolchain is missing, the installer attempts to install it automatically (Homebrew on macOS; apt/dnf/pacman on Linux, via `sudo` when needed). If automatic install isn't possible, it prints the exact command and exits with a clear message.
 
+On install/update the installer also attempts to install the ARM GNU toolchain (`arm-none-eabi-gcc/g++/objcopy/size`) and a prebuilt [iory/qemu-arduino-uno-r4](https://github.com/iory/qemu-arduino-uno-r4) `qemu-system-arm` for `--chip uno-r4` when missing (best-effort; the AVR toolchain remains required, the ARM/QEMU deps are optional).
+
 <details>
 <summary>Manual AVR toolchain setup (from a clone)</summary>
 
@@ -80,8 +82,10 @@ an actionable error when they are missing):
   - Debian/Ubuntu: `sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi`
 - **QEMU with Arduino Uno R4 machine support**: `qemu-system-arm` that supports
   `-M arduino-uno-r4`. This is provided by the
-  [iory/qemu-arduino-uno-r4](https://github.com/iory/qemu-arduino-uno-r4) fork/build;
-  install that build and make sure its `qemu-system-arm` is on `PATH`.
+  [iory/qemu-arduino-uno-r4](https://github.com/iory/qemu-arduino-uno-r4) fork/build.
+  The installer attempts to download a matching prebuilt release into
+  `~/.ardusim/tools/qemu-arduino-uno-r4/` on install/update (macOS/Linux, arm64/x86_64).
+  You can also install it manually and make sure its `qemu-system-arm` is on `PATH`.
 
 ## Usage
 

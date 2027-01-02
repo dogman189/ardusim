@@ -222,6 +222,182 @@ check_avr() {
   die "ardusim installed to $ARDUSIM_HOME, but AVR toolchain install did not provide: ${missing[*]}"
 }
 
+check_arm() {
+  local missing=()
+  local tool
+  for tool in arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-objcopy arm-none-eabi-size; do
+    have "$tool" || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "arm toolchain: found"
+    return 0
+  fi
+
+  log "ARM GNU toolchain missing (needed for --chip uno-r4): ${missing[*]}"
+
+  case "$(uname -s)" in
+    Darwin)
+      if have brew; then
+        log "installing ARM GNU toolchain via Homebrew..."
+        if ! brew install --cask gcc-arm-embedded; then
+          log "warning: automatic ARM toolchain install failed."
+          log "Install it manually, then re-run:"
+          log "  brew install --cask gcc-arm-embedded"
+          return 0
+        fi
+      else
+        log "Homebrew not found. Install the ARM GNU toolchain manually, then re-run:"
+        log "  brew install --cask gcc-arm-embedded"
+        return 0
+      fi
+      ;;
+    Linux)
+      local SUDO=()
+      if [ "$(id -u)" -ne 0 ]; then
+        if have sudo; then
+          SUDO=(sudo)
+        else
+          log "warning: sudo is required to install system packages automatically."
+          log "Install the ARM GNU toolchain manually (gcc-arm-none-eabi / binutils-arm-none-eabi)."
+          return 0
+        fi
+      fi
+      if have apt-get; then
+        log "installing ARM GNU toolchain via apt..."
+        if ! { "${SUDO[@]}" apt-get update && "${SUDO[@]}" apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi; }; then
+          log "warning: automatic ARM toolchain install failed."
+          log "Install it manually: sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi"
+          return 0
+        fi
+      elif have dnf; then
+        log "installing ARM GNU toolchain via dnf..."
+        if ! "${SUDO[@]}" dnf install -y arm-none-eabi-gcc-cs arm-none-eabi-binutils-cs arm-none-eabi-newlib; then
+          log "warning: automatic ARM toolchain install failed."
+          log "Install arm-none-eabi-gcc-cs / arm-none-eabi-binutils-cs manually."
+          return 0
+        fi
+      elif have pacman; then
+        log "installing ARM GNU toolchain via pacman..."
+        if ! "${SUDO[@]}" pacman -S --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
+          log "warning: automatic ARM toolchain install failed."
+          log "Install arm-none-eabi-gcc / arm-none-eabi-binutils / arm-none-eabi-newlib manually."
+          return 0
+        fi
+      else
+        log "no supported package manager found (need apt-get, dnf, or pacman)."
+        log "Install arm-none-eabi-gcc/g++/objcopy/size manually for --chip uno-r4 support."
+        return 0
+      fi
+      ;;
+  esac
+
+  missing=()
+  for tool in arm-none-eabi-gcc arm-none-eabi-g++ arm-none-eabi-objcopy arm-none-eabi-size; do
+    have "$tool" || missing+=("$tool")
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    log "arm toolchain: installed"
+  else
+    log "warning: ARM toolchain install did not provide: ${missing[*]}"
+    log "Install arm-none-eabi-gcc/g++/objcopy/size manually for --chip uno-r4 support."
+  fi
+}
+
+check_qemu_uno_r4() {
+  local version="${ARDUSIM_QEMU_UNOR4_VERSION:-v11.1.1-unor4.6}"
+  local tools_dir="$ARDUSIM_HOME/tools/qemu-arduino-uno-r4"
+  local install_dir="$tools_dir/$version"
+  local current_bin="$tools_dir/current/bin/qemu-system-arm"
+
+  # Already installed and working?
+  if [ -x "$current_bin" ]; then
+    local out
+    out="$("$current_bin" -M help 2>/dev/null || true)"
+    if printf '%s' "$out" | grep -q "arduino-uno-r4"; then
+      log "qemu arduino-uno-r4: found ($version)"
+      return 0
+    fi
+  fi
+  # Also accept a system/PATH qemu that already supports the machine.
+  if have qemu-system-arm; then
+    local out
+    out="$(qemu-system-arm -M help 2>/dev/null || true)"
+    if printf '%s' "$out" | grep -q "arduino-uno-r4"; then
+      log "qemu arduino-uno-r4: found on PATH"
+      return 0
+    fi
+  fi
+
+  local os arch asset
+  case "$(uname -s)" in
+    Darwin) os="macos" ;;
+    Linux) os="linux" ;;
+    *)
+      log "warning: no prebuilt qemu-arduino-uno-r4 for $(uname -s); install manually: https://github.com/iory/qemu-arduino-uno-r4"
+      return 0
+      ;;
+  esac
+  case "$(uname -m)" in
+    arm64|aarch64) arch="arm64" ;;
+    x86_64|amd64) arch="x86_64" ;;
+    *)
+      log "warning: no prebuilt qemu-arduino-uno-r4 for arch $(uname -m); install manually: https://github.com/iory/qemu-arduino-uno-r4"
+      return 0
+      ;;
+  esac
+  # v11.1.1-unor4.6 has no macos-x86_64 asset; fall back to previous release.
+  if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
+    version="v11.1.1-unor4.5"
+    install_dir="$tools_dir/$version"
+  fi
+  asset="qemu-arduino-uno-r4-${version}-${os}-${arch}.tar.gz"
+  local url="https://github.com/iory/qemu-arduino-uno-r4/releases/download/${version}/${asset}"
+
+  if [ -x "$install_dir/bin/qemu-system-arm" ]; then
+    mkdir -p "$tools_dir"
+    ln -sfn "$install_dir" "$tools_dir/current"
+    log "qemu arduino-uno-r4: found ($version)"
+    return 0
+  fi
+
+  have curl || { log "warning: curl required to download qemu-arduino-uno-r4; install manually: $url"; return 0; }
+  have tar || { log "warning: tar required to extract qemu-arduino-uno-r4; install manually: $url"; return 0; }
+
+  log "installing qemu-arduino-uno-r4 ($version, $os/$arch)..."
+  local tmp archive extracted
+  tmp="$(mktemp -d)"
+  archive="$tmp/$asset"
+  if ! curl -fsSL "$url" -o "$archive"; then
+    rm -rf "$tmp"
+    log "warning: failed to download qemu-arduino-uno-r4 from $url"
+    log "Install manually: https://github.com/iory/qemu-arduino-uno-r4"
+    return 0
+  fi
+  if ! tar -xzf "$archive" -C "$tmp"; then
+    rm -rf "$tmp"
+    log "warning: failed to extract $asset"
+    return 0
+  fi
+  extracted="$(find "$tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [ -z "$extracted" ] || [ ! -x "$extracted/bin/qemu-system-arm" ]; then
+    rm -rf "$tmp"
+    log "warning: qemu-arduino-uno-r4 archive did not contain bin/qemu-system-arm"
+    return 0
+  fi
+
+  mkdir -p "$tools_dir"
+  rm -rf "$install_dir"
+  mv "$extracted" "$install_dir"
+  ln -sfn "$install_dir" "$tools_dir/current"
+  rm -rf "$tmp"
+
+  if "$install_dir/bin/qemu-system-arm" -M help 2>/dev/null | grep -q "arduino-uno-r4"; then
+    log "qemu arduino-uno-r4: installed ($version)"
+  else
+    log "warning: downloaded qemu-system-arm does not advertise arduino-uno-r4 machine"
+  fi
+}
+
 main() {
   local action="${1:-install}"
   case "$action" in
@@ -258,6 +434,8 @@ main() {
   esac
 
   check_avr
+  check_arm
+  check_qemu_uno_r4
   log "installed ardusim to $ARDUSIM_HOME (symlink: $ARDUSIM_BIN_DIR/ardusim)"
 }
 
