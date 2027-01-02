@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { parseArgs } from "../dist/cli.js";
 
 // parseArgs is the CLI's pure argument parser: no side effects, throws on
@@ -185,4 +186,50 @@ test("parseArgs: rejects invalid --clock (0, -1, abc, missing)", () => {
     () => parseArgs(["run", "x.ino", "--clock"]),
     /--clock requires a value/,
   );
+});
+
+test("parseArgs: --chip uno-r4 accepted", () => {
+  const args = parseArgs(["run", "x.ino", "--chip", "uno-r4"]);
+  assert.equal(args.command, "run");
+  assert.equal(args.chip, "uno-r4");
+});
+
+test("parseArgs: --chip invalid value names uno-r4 too", () => {
+  assert.throws(
+    () => parseArgs(["run", "x.ino", "--chip", "nano"]),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return msg.includes("nano") && msg.includes("uno") && msg.includes("mega2560") && msg.includes("uno-r4");
+    },
+  );
+});
+
+test("parseArgs: clock defaults to 48 for uno-r4, 16 for avr", () => {
+  assert.equal(parseArgs(["run", "x.ino", "--chip", "uno-r4"]).clockMhz, 48);
+  assert.equal(parseArgs(["compile", "x.ino", "--chip", "uno-r4"]).clockMhz, 48);
+  assert.equal(parseArgs(["run", "x.ino", "--chip", "uno"]).clockMhz, 16);
+  assert.equal(parseArgs(["run", "x.ino", "--chip", "mega2560"]).clockMhz, 16);
+});
+
+test("parseArgs: explicit --clock overrides chip default for uno-r4", () => {
+  assert.equal(parseArgs(["run", "x.ino", "--chip", "uno-r4", "--clock", "16"]).clockMhz, 16);
+  assert.equal(parseArgs(["run", "x.ino", "--clock", "16", "--chip", "uno-r4"]).clockMhz, 16);
+});
+
+test("parseArgs: --pins 13 accepted with --chip uno-r4", () => {
+  const args = parseArgs(["run", "x.ino", "--chip", "uno-r4", "--pins", "13"]);
+  assert.deepEqual(args.pins, [13]);
+});
+
+test("help mentions uno-r4 and functional (not cycle-accurate) note", () => {
+  const r = spawnSync(process.execPath, ["dist/cli.js", "--help"], {
+    encoding: "utf8",
+    cwd: process.cwd(),
+  });
+  const out = (r.stdout ?? "") + (r.stderr ?? "");
+  assert.match(out, /uno-r4/);
+  assert.match(out, /Renesas RA4M1|RA4M1/);
+  assert.match(out, /functional/i);
+  assert.match(out, /not cycle-accurate|not cycle accurate/i);
+  assert.match(out, /48\s*MHz/i);
 });

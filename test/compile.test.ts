@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { compileSketch } from "../dist/compile.js";
+import { compileSketch, CHIP_TARGETS } from "../dist/compile.js";
 import { measureUsage } from "../dist/usage.js";
 
 test("compiles blink", () => {
@@ -144,4 +144,25 @@ test("cache key differs when clock differs", () => {
     "different clock should produce a different cached build"
   );
   assert.ok(existsSync(at8.hexPath), `hex missing at ${at8.hexPath}`);
+});
+
+test("CHIP_TARGETS exposes uno-r4 metadata (arm/cortex-m4/48MHz) and keeps AVR defaults", () => {
+  const uno = CHIP_TARGETS["uno"];
+  const mega = CHIP_TARGETS["mega2560"];
+  const r4 = CHIP_TARGETS["uno-r4"];
+
+  assert.equal(uno.arch, "avr");
+  assert.equal(uno.mcu, "atmega328p");
+  assert.equal(uno.defaultClockMhz, 16);
+  assert.equal(uno.fcpu, "16000000L");
+
+  assert.equal(mega.arch, "avr");
+  assert.equal(mega.mcu, "atmega2560");
+  assert.equal(mega.defaultClockMhz, 16);
+  assert.equal(mega.fcpu, "16000000L");
+
+  assert.equal(r4.arch, "arm");
+  assert.equal(r4.mcu, "cortex-m4");
+  assert.equal(r4.defaultClockMhz, 48);
+  assert.equal(r4.fcpu, "48000000L");
 });

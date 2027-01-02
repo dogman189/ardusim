@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 /**
- * ardusim CLI — compile an .ino sketch with avr-gcc and run it on a
- * simulated ATmega328P (16 MHz).
+ * ardusim CLI — compile an .ino sketch and run it on a simulated target.
+ *
+ * AVR targets (uno/mega2560) compile with avr-gcc and run cycle-accurately
+ * on avr8js (default 16 MHz). The Renesas RA4M1 target (uno-r4) compiles with
+ * arm-none-eabi-g++ and runs functionally under QEMU (48 MHz) — not
+ * cycle-accurate.
  *
  * Serial goes to stdout, pin traces to stderr, so
  * `ardusim run blink.ino --pins 13 2>trace.log | ...` keeps the program's
@@ -46,6 +50,12 @@ const CHUNK_SIM_MS = 50;
  * invalid input; main() prefixes "error: " and exits 1 for those, while
  * toolchain errors (compileSketch) surface verbatim.
  */
+const DEFAULT_CLOCK_BY_CHIP: Record<ChipName, number> = {
+  uno: 16,
+  mega2560: 16,
+  "uno-r4": 48,
+};
+
 export function parseArgs(argv: string[]): ParsedArgs {
   if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
     return { command: "help", chip: "uno", clockMhz: 16, realtime: false, freshEeprom: false };
@@ -62,6 +72,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   let sketch: string | undefined;
   let chip: ChipName = "uno";
   let clockMhz = 16;
+  let clockExplicit = false;
   let durationSec: number | undefined;
   let pinsRaw: { trimmed: string; pin: number }[] | undefined;
   let realtime = false;
@@ -113,9 +124,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
           );
         }
         clockMhz = mhz;
+        clockExplicit = true;
       } else {
-        if (value !== "uno" && value !== "mega2560") {
-          throw new Error(`unknown chip "${value}" (valid: uno, mega2560)`);
+        if (value !== "uno" && value !== "mega2560" && value !== "uno-r4") {
+          throw new Error(`unknown chip "${value}" (valid: uno, mega2560, uno-r4)`);
         }
         chip = value;
       }
@@ -139,6 +151,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   if (sketch === undefined) {
     throw new Error(`missing sketch (usage: ardusim ${command} <sketch.ino>)`);
+  }
+
+  if (!clockExplicit) {
+    clockMhz = DEFAULT_CLOCK_BY_CHIP[chip];
   }
 
   let pins: number[] | undefined;
@@ -203,7 +219,7 @@ function flushAndExit(code: number): void {
 
 function printHelp(): void {
   console.log(
-    `ardusim ${version} — Arduino sketches on a simulated ATmega328P / ATmega2560 (default 16 MHz)
+    `ardusim ${version} — Arduino sketches on a simulated AVR (Uno/Mega2560) or Renesas RA4M1 (Uno R4 Minima)
 
 Usage:
   ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
@@ -214,18 +230,22 @@ Usage:
   ardusim --version | -V               print the version
 
 Options:
-  --chip <name>      target chip: uno (ATmega328P, default) or mega2560 (ATmega2560)
-  --clock <mhz>      CPU clock in MHz (default: 16)
+  --chip <name>      target chip: uno (ATmega328P, default), mega2560 (ATmega2560),
+                     or uno-r4 (Renesas RA4M1 / Arduino Uno R4 Minima, functional QEMU-backed)
+  --clock <mhz>      CPU clock in MHz (default: 16 MHz for uno/mega2560, 48 MHz for uno-r4)
 
 Run options:
   --duration <sec>   stop after this many simulated seconds (default: unbounded)
   --pins <list>      trace pin transitions to stderr, e.g. --pins 13 or 9,13
-                     (uno: D0-D13 as 0-13; mega2560: D0-D69 as 0-69; analog pins not in v1)
+                     (uno/uno-r4: D0-D13 as 0-13; mega2560: D0-D69 as 0-69; analog pins not in v1)
   --realtime         throttle the simulation to wall clock
-  --fresh-eeprom     start from a blank EEPROM and save nothing at exit
+  --fresh-eeprom     start from a blank EEPROM and save nothing at exit (Uno/Mega2560)
 
-Serial output goes to stdout; pin traces go to stderr. Timing is simulated
-chip time — millis()/delay() never consult the wall clock.
+Serial output goes to stdout; pin traces go to stderr.
+
+Timing: AVR (uno/mega2560) is cycle-accurate simulated chip time — millis()/delay()
+never consult the wall clock. uno-r4 (Renesas RA4M1) is functional (QEMU-backed),
+not cycle-accurate; it targets correct behavior, not AVR-style cycle timing.
 
 While running, text you type (or pipe to stdin) is fed to the sketch's
 Serial input at its baud rate; Enter sends the line. Bytes typed before

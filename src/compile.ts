@@ -24,11 +24,20 @@ export interface CompileResult {
   buildDir: string;
 }
 
-export type ChipName = "uno" | "mega2560";
+export type ChipName = "uno" | "mega2560" | "uno-r4";
+export type ChipArch = "avr" | "arm";
 
 export interface ChipTarget {
+  arch: ChipArch;
   mcu: string;
-  variantDir: string;
+  variantDir?: string;
+  fcpu: string;
+  defaultClockMhz: number;
+  sramBytes: number;
+  // Toolchain names (for diagnostics / future compile backends).
+  gcc?: string;
+  objcopy?: string;
+  size?: string;
 }
 
 // Repo root: dist/compile.js -> .. ; src/compile.ts (node type-stripping) -> ..
@@ -41,13 +50,44 @@ const DEFAULT_CLOCK_MHZ = 16;
 const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
 
 export const CHIP_TARGETS: Record<ChipName, ChipTarget> = {
-  uno: { mcu: "atmega328p", variantDir: join(VARIANTS_DIR, "standard") },
-  mega2560: { mcu: "atmega2560", variantDir: join(VARIANTS_DIR, "mega") },
+  uno: {
+    arch: "avr",
+    mcu: "atmega328p",
+    variantDir: join(VARIANTS_DIR, "standard"),
+    fcpu: "16000000L",
+    defaultClockMhz: 16,
+    sramBytes: 2048,
+    gcc: "avr-gcc",
+    objcopy: "avr-objcopy",
+    size: "avr-size",
+  },
+  mega2560: {
+    arch: "avr",
+    mcu: "atmega2560",
+    variantDir: join(VARIANTS_DIR, "mega"),
+    fcpu: "16000000L",
+    defaultClockMhz: 16,
+    sramBytes: 8192,
+    gcc: "avr-gcc",
+    objcopy: "avr-objcopy",
+    size: "avr-size",
+  },
+  "uno-r4": {
+    arch: "arm",
+    mcu: "cortex-m4",
+    fcpu: "48000000L",
+    defaultClockMhz: 48,
+    sramBytes: 262144,
+    gcc: "arm-none-eabi-gcc",
+    objcopy: "arm-none-eabi-objcopy",
+    size: "arm-none-eabi-size",
+  },
 };
 
 const CHIP_SRAM_BYTES: Record<ChipName, number> = {
   uno: 2048,
   mega2560: 8192,
+  "uno-r4": 262144,
 };
 
 // Compile + link flags — single source of truth: hashed into the build cache
@@ -134,10 +174,16 @@ export function compileSketch(
   if (!abs.endsWith(".ino")) {
     throw new Error(`ardusim compiles .ino sketches; got: ${sketchPath}`);
   }
+  const target = CHIP_TARGETS[chip];
+  if (target.arch !== "avr") {
+    throw new Error(
+      `Compilation for ${chip} (${target.mcu}) is not implemented yet. ` +
+        `arm-none-eabi-g++/objcopy and a vendored Uno R4 core are required (planned).`
+    );
+  }
   requireTool("avr-gcc");
   requireTool("avr-objcopy");
 
-  const target = CHIP_TARGETS[chip];
   const fCpu = `${Math.round(clockMhz * 1_000_000)}L`;
   const flags = flagsFor(target, fCpu);
 
