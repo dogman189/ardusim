@@ -152,10 +152,15 @@ export class RenesasQemuChip implements Chip {
     //   serial0 = SCI9, serial1 = SCI2 (D0/D1, "Serial1"), serial2 = SCI1.
     // Our vendored MINIMA core maps Serial (NO_USB) to _UART1_ on pins D0/D1
     // (SCI2). Route SCI2 (serial1) to stdio so sketch Serial output is visible.
+    //
+    // -icount shift=4,sleep=on paces the guest at roughly 48 MHz (16 ns per
+    // instruction), matching real Uno R4 timing. Without it QEMU runs at host
+    // speed, making sketches appear to run unrealistically fast.
     const args = [
       "-M", MACHINE,
       "-kernel", elfPath,
       "-nographic",
+      "-icount", "shift=4,sleep=on",
       "-monitor", `unix:${sock},server,nowait`,
       "-serial", "null",
       "-serial", "stdio",
