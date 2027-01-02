@@ -1,7 +1,10 @@
 /**
- * Compile pipeline: .ino sketch -> avr-gcc -> Intel HEX, cached by content
- * hash. Compiler errors surface verbatim (design requirement, not a stack
- * trace).
+ * Compile pipeline: .ino sketch -> toolchain -> ELF (+ HEX), cached by
+ * content hash. Compiler errors surface verbatim (design requirement, not a
+ * stack trace).
+ *
+ * AVR targets (uno/mega2560): avr-gcc -> Intel HEX for avr8js.
+ * Renesas RA4M1 (uno-r4): arm-none-eabi-g++ -> ELF for QEMU arduino-uno-r4.
  */
 
 import { spawnSync } from "node:child_process";
@@ -46,6 +49,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CORE_DIR = join(ROOT, "vendor", "arduino-core", "cores", "arduino");
 const VARIANTS_DIR = join(ROOT, "vendor", "arduino-core", "variants");
 const EEPROM_LIB_DIR = join(ROOT, "vendor", "arduino-core", "libraries", "EEPROM", "src");
+const RENESAS_CORE_DIR = join(ROOT, "vendor", "arduino-renesas-uno-r4", "cores", "arduino");
+const RENESAS_VARIANTS_DIR = join(ROOT, "vendor", "arduino-renesas-uno-r4", "variants");
 const DEFAULT_CLOCK_MHZ = 16;
 const CORE_EXTENSIONS = [".c", ".cpp", ".S"];
 
@@ -75,10 +80,11 @@ export const CHIP_TARGETS: Record<ChipName, ChipTarget> = {
   "uno-r4": {
     arch: "arm",
     mcu: "cortex-m4",
+    variantDir: join(RENESAS_VARIANTS_DIR, "MINIMA"),
     fcpu: "48000000L",
     defaultClockMhz: 48,
     sramBytes: 262144,
-    gcc: "arm-none-eabi-gcc",
+    gcc: "arm-none-eabi-g++",
     objcopy: "arm-none-eabi-objcopy",
     size: "arm-none-eabi-size",
   },
@@ -96,7 +102,7 @@ const CHIP_SRAM_BYTES: Record<ChipName, number> = {
 // object its own section; --gc-sections lets the linker drop the Arduino
 // core code a sketch never calls — blink links ~2.4 KB of real code instead
 // of ~21 KB including unreachable tone/String/dtoa/malloc.
-function flagsFor(target: ChipTarget, fCpu: string): string[] {
+function avrFlagsFor(target: ChipTarget, fCpu: string): string[] {
   return [
     `-mmcu=${target.mcu}`,
     "-Wall",
@@ -105,6 +111,32 @@ function flagsFor(target: ChipTarget, fCpu: string): string[] {
     "-ffunction-sections",
     "-fdata-sections",
     "-Wl,--gc-sections",
+  ];
+}
+
+function armFlagsFor(target: ChipTarget, fCpu: string): string[] {
+  return [
+    "-mcpu=cortex-m4",
+    "-mthumb",
+    "-mfloat-abi=hard",
+    "-mfpu=fpv4-sp-d16",
+    "-fno-use-cxa-atexit",
+    "-fno-rtti",
+    "-fno-exceptions",
+    "-Os",
+    "-Wall",
+    "-ffunction-sections",
+    "-fdata-sections",
+    `-DF_CPU=${fCpu}`,
+    "-DARDUINO_UNOR4_MINIMA",
+    "-DARDUINO_ARCH_RENESAS",
+    "-DARDUINO_ARCH_RENESAS_UNO",
+    "-DARDUINO=10607",
+    "-D_RA_CORE=CM4",
+    "-D_RENESAS_RA_",
+    // NO_USB maps Serial -> UART (_UART1_, SCI9) in ArduinoCore-renesas.
+    // The QEMU arduino-uno-r4 machine wires SCI9 to stdio.
+    "-DNO_USB",
   ];
 }
 
@@ -129,24 +161,25 @@ function run(cmd: string, args: string[]): RunResult {
   return { ok: r.status === 0, output };
 }
 
-function requireTool(cmd: string): void {
+function requireTool(cmd: string, installHint: string): void {
   const r = run(cmd, ["--version"]);
   if (!r.ok) {
     throw new Error(
       `${cmd} is not available on PATH.\n` +
-        `One-time setup (macOS): brew tap osx-cross/avr && brew trust osx-cross/avr && brew install avr-gcc\n` +
+        `${installHint}\n` +
         (r.output ? `Details:\n${r.output}` : "")
     );
   }
 }
 
 /** Recursively collect files under `dir` whose extension is in `extensions`. */
-function collectSources(dir: string, extensions: string[]): string[] {
+function collectSources(dir: string, extensions: string[], excludeDirs: string[] = []): string[] {
   const found: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      found.push(...collectSources(full, extensions));
+      if (excludeDirs.includes(entry.name)) continue;
+      found.push(...collectSources(full, extensions, excludeDirs));
     } else if (extensions.some((ext) => entry.name.endsWith(ext))) {
       found.push(full);
     }
@@ -154,14 +187,38 @@ function collectSources(dir: string, extensions: string[]): string[] {
   return found.sort();
 }
 
+function collectIncludeDirs(dir: string): string[] {
+  const dirs = new Set<string>();
+  function walk(d: string): void {
+    let entries;
+    try {
+      entries = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = join(d, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith(".h") || entry.name.endsWith(".hpp")) {
+        dirs.add(d);
+      }
+    }
+  }
+  walk(dir);
+  return [...dirs].sort();
+}
+
 /**
- * Compile a .ino sketch to Intel HEX (+ ELF) for the selected chip target
- * (defaults to Uno / ATmega328P).
+ * Compile a .ino sketch for the selected chip target.
+ *
+ * AVR (uno/mega2560): avr-gcc -> Intel HEX (+ ELF), cycle-accurate avr8js.
+ * Renesas (uno-r4): arm-none-eabi-g++ -> ELF (+ HEX) for QEMU arduino-uno-r4.
  *
  * Results are cached under build/<sha256-of-inputs>/ : the hash covers the
  * sketch source, sibling sources in the sketch directory, the vendored core
- * version, the compiler version, the chip target, the variant, and the build
- * flags, so any edit or target switch invalidates the cache.
+ * identity/version, the compiler version, the chip target, arch, the variant,
+ * and the build flags, so any edit or target/flag switch invalidates the cache.
  *
  * Throws an Error containing the verbatim compiler output on failure.
  */
@@ -175,17 +232,29 @@ export function compileSketch(
     throw new Error(`ardusim compiles .ino sketches; got: ${sketchPath}`);
   }
   const target = CHIP_TARGETS[chip];
-  if (target.arch !== "avr") {
-    throw new Error(
-      `Compilation for ${chip} (${target.mcu}) is not implemented yet. ` +
-        `arm-none-eabi-g++/objcopy and a vendored Uno R4 core are required (planned).`
-    );
+  if (target.arch === "arm") {
+    return compileRenesasSketch(abs, target, chip, clockMhz);
   }
-  requireTool("avr-gcc");
-  requireTool("avr-objcopy");
+  return compileAvrSketch(abs, target, chip, clockMhz);
+}
+
+function compileAvrSketch(
+  abs: string,
+  target: ChipTarget,
+  chip: ChipName,
+  clockMhz: number
+): CompileResult {
+  requireTool(
+    "avr-gcc",
+    "One-time setup (macOS): brew tap osx-cross/avr && brew trust osx-cross/avr && brew install avr-gcc"
+  );
+  requireTool(
+    "avr-objcopy",
+    "One-time setup (macOS): brew tap osx-cross/avr && brew trust osx-cross/avr && brew install avr-gcc"
+  );
 
   const fCpu = `${Math.round(clockMhz * 1_000_000)}L`;
-  const flags = flagsFor(target, fCpu);
+  const flags = avrFlagsFor(target, fCpu);
 
   const dir = dirname(abs);
   const base = basename(abs, ".ino");
@@ -202,6 +271,7 @@ export function compileSketch(
   const gccVersion = run("avr-gcc", ["--version"]);
 
   const payload = JSON.stringify({
+    arch: target.arch,
     sketch: sketchSource,
     siblings: siblings.map((f) => readFileSync(join(dir, f), "utf8")),
     coreVersion,
@@ -246,7 +316,7 @@ export function compileSketch(
 
   const r = run("avr-gcc", args);
   if (!r.ok) {
-    throw new Error(formatCompileError(sketchPath, r.output, chip));
+    throw new Error(formatCompileError(abs, r.output, chip));
   }
 
   // Some avr-ld versions/toolchains link successfully even when .data/.bss do
@@ -274,6 +344,165 @@ export function compileSketch(
     throw new Error(`avr-objcopy failed:\n${o.output}`);
   }
   return { hexPath, elfPath, buildDir };
+}
+
+function compileRenesasSketch(
+  abs: string,
+  target: ChipTarget,
+  chip: ChipName,
+  clockMhz: number
+): CompileResult {
+  const armHint =
+    "Install the ARM GNU toolchain (arm-none-eabi-gcc/g++/objcopy). " +
+    "macOS: brew install --cask gcc-arm-embedded (or the arm-none-eabi-gcc formula).";
+  requireTool("arm-none-eabi-g++", armHint);
+  requireTool("arm-none-eabi-objcopy", armHint);
+
+  const variantDir = target.variantDir!;
+  const fCpu = `${Math.round(clockMhz * 1_000_000)}L`;
+  const flags = armFlagsFor(target, fCpu);
+
+  const dir = dirname(abs);
+  const base = basename(abs, ".ino");
+
+  const sketchSource = readFileSync(abs, "utf8");
+  const siblings = readdirSync(dir)
+    .filter((f) => /\.(c|cpp|h|hpp)$/.test(f))
+    .sort();
+
+  // Core identity for cache invalidation (vendored real ArduinoCore-renesas).
+  const coreVersionFile = join(ROOT, "vendor", "arduino-renesas-uno-r4", "VERSION");
+  const coreVersion = existsSync(coreVersionFile)
+    ? readFileSync(coreVersionFile, "utf8")
+    : "arduino-renesas-uno-r4-vendored";
+  const gccVersion = run("arm-none-eabi-g++", ["--version"]);
+
+  // Linker script identity matters (reset vector / memory layout).
+  const ldScript = join(variantDir, "fsp.ld");
+  const ldScriptContent = existsSync(ldScript) ? readFileSync(ldScript, "utf8") : "";
+  const memRegions = join(variantDir, "memory_regions.ld");
+  const memRegionsContent = existsSync(memRegions) ? readFileSync(memRegions, "utf8") : "";
+
+  const payload = JSON.stringify({
+    arch: target.arch,
+    toolchain: "arm-none-eabi-g++",
+    sketch: sketchSource,
+    siblings: siblings.map((f) => readFileSync(join(dir, f), "utf8")),
+    coreVersion,
+    gccVersion: gccVersion.output,
+    flags,
+    chip,
+    clockMhz,
+    variantDir,
+    ldScript: ldScriptContent,
+    memRegions: memRegionsContent,
+  });
+  const hash = createHash("sha256").update(payload).digest("hex").slice(0, 16);
+
+  const buildDir = join(ROOT, "build", hash);
+  const hexPath = join(buildDir, "sketch.hex");
+  const elfPath = join(buildDir, "sketch.elf");
+
+  // Cache hit: ELF is the primary artifact for QEMU (-kernel).
+  if (existsSync(elfPath)) {
+    return { hexPath, elfPath, buildDir };
+  }
+
+  mkdirSync(buildDir, { recursive: true });
+  const cppPath = join(buildDir, `${base}.cpp`);
+  writeFileSync(cppPath, preprocessIno(sketchSource));
+
+  // Real ArduinoCore-renesas sources. Exclude USB/tinyusb/cm_backtrace: we
+  // build with -DNO_USB so Serial maps to UART (SCI9) for QEMU stdio, and the
+  // USB stack pulls in tinyusb deps not needed for this functional target.
+  const coreSources = collectSources(RENESAS_CORE_DIR, CORE_EXTENSIONS, [
+    "usb",
+    "tinyusb",
+    "cm_backtrace",
+  ]);
+  const variantSources = collectSources(variantDir, CORE_EXTENSIONS, ["includes", "libs", "tmp_gen_c_files"]);
+
+  const sources = [
+    cppPath,
+    ...siblings
+      .filter((f) => /\.(c|cpp)$/.test(f))
+      .map((f) => join(dir, f)),
+    ...coreSources,
+    ...variantSources,
+  ];
+
+  const includeDirs = [
+    RENESAS_CORE_DIR,
+    join(RENESAS_CORE_DIR, "api"),
+    variantDir,
+    join(variantDir, "includes"),
+    ...collectIncludeDirs(join(variantDir, "includes")),
+    dir,
+  ];
+  // Deduplicate while preserving order.
+  const seen = new Set<string>();
+  const uniqueIncludes = includeDirs.filter((d) => {
+    if (seen.has(d)) return false;
+    seen.add(d);
+    return existsSync(d);
+  });
+
+  const libfsp = join(variantDir, "libs", "libfsp.a");
+
+  const args = [
+    ...flags,
+    ...uniqueIncludes.map((d) => `-I${d}`),
+    ...sources,
+    // Linker: nosys specs for bare metal, variant linker script (reset vector at 0x4000).
+    "--specs=nosys.specs",
+    `-T${ldScript}`,
+    `-L${variantDir}`,
+    "-Wl,--gc-sections",
+    "-Wl,--whole-archive",
+    ...(existsSync(libfsp) ? [libfsp] : []),
+    "-Wl,--no-whole-archive",
+    "-o",
+    elfPath,
+  ];
+
+  const r = run("arm-none-eabi-g++", args);
+  if (!r.ok) {
+    throw new Error(formatArmCompileError(abs, r.output, chip));
+  }
+
+  // HEX is optional (QEMU loads ELF) but useful for parity with AVR result shape.
+  const o = run("arm-none-eabi-objcopy", ["-O", "ihex", elfPath, hexPath]);
+  if (!o.ok) {
+    // Don't fail the build if objcopy can't produce HEX; ELF is the real artifact.
+    // Still leave hexPath in result (caller may check existence).
+  }
+
+  return { hexPath, elfPath, buildDir };
+}
+
+function formatArmCompileError(sketchPath: string, output: string, chip: ChipName): string {
+  const ramOverflow =
+    (/region [`'](?:RAM|ram)[`']|section [`']\.bss[`']|section [`']\.data[`']/i.test(output) &&
+      /overflowed|will not fit in region|not within region/i.test(output)) ||
+    /ld returned 1 exit status/i.test(output) && /region [`']RAM[`']/i.test(output);
+  if (ramOverflow) {
+    return (
+      `Sketch uses too much RAM for ${chip}.\n` +
+      `Reduce global/static memory usage (large arrays, buffers, String).\n\n` +
+      `arm-none-eabi-g++ output:\n${output}`
+    );
+  }
+  const flashOverflow =
+    /region [`'](?:FLASH|ROM)[`']/i.test(output) &&
+    /overflowed|will not fit in region|not within region/i.test(output);
+  if (flashOverflow) {
+    return (
+      `Sketch uses too much flash for ${chip}.\n` +
+      `Reduce program size.\n\n` +
+      `arm-none-eabi-g++ output:\n${output}`
+    );
+  }
+  return `arm-none-eabi-g++ failed to compile ${sketchPath} (target ${chip}):\n${output}`;
 }
 
 function formatCompileError(sketchPath: string, output: string, chip: ChipName): string {
