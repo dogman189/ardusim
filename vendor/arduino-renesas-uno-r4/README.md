@@ -6,21 +6,28 @@ compile Arduino Uno R4 Minima sketches with `arm-none-eabi-g++` for the
 
 ## Provenance
 
-- **Source repo:** https://github.com/arduino/ArduinoCore-renesas
-- **Version/tag:** `1.3.2` (Arduino Renesas UNO core)
-- **Commit (tag):** `1.3.2` tag from the upstream repo (fetched 2027-01-01 for vendoring)
-- **Variant:** `MINIMA` (`variants/MINIMA/`)
-- **Core:** `cores/arduino/` (real core sources; USB/tinyusb/cm_backtrace are present in tree but excluded from the NO_USB build)
-- **ArduinoCore-API:** https://github.com/arduino/ArduinoCore-API `1.5.1` (`cores/arduino/api/`)
+- **ArduinoCore-renesas** (core/variant/FSP config/linker/libfsp)
+  - Source: https://github.com/arduino/ArduinoCore-renesas
+  - Version/tag: `1.3.2`
+  - Files: `cores/arduino/` (except `cores/arduino/api/`), `variants/MINIMA/`
+  - License: MIT (see `LICENSE`, copied from ArduinoCore-renesas 1.3.2)
+
+- **ArduinoCore-API** (Arduino API layer under `cores/arduino/api/`)
+  - Source: https://github.com/arduino/ArduinoCore-API
+  - Version/tag: `1.5.1`
+  - Files: `cores/arduino/api/`
+  - License: GNU LGPL v2.1 or later, per source file headers (see
+    `LICENSE.ArduinoCore-API`, LGPL-2.1 text)
 
 ## What's included
 
-- `cores/arduino/` — real ArduinoCore-renesas core sources.
-- `cores/arduino/api/` — real ArduinoCore-API sources (String/Print/Stream/etc.).
+- `cores/arduino/` — real ArduinoCore-renesas core sources (MIT).
+- `cores/arduino/api/` — real ArduinoCore-API sources (LGPL-2.1-or-later).
 - `variants/MINIMA/` — real MINIMA variant: `variant.cpp`, `pins_arduino.h`,
   `pinmux.inc`, linker scripts (`fsp.ld`, `memory_regions.ld`), FSP config
   headers (`includes/`), and prebuilt `libs/libfsp.a`.
-- `LICENSE` — upstream license (LGPL-2.1, from ArduinoCore-renesas).
+- `LICENSE` — ArduinoCore-renesas MIT license.
+- `LICENSE.ArduinoCore-API` — ArduinoCore-API LGPL-2.1 license text.
 
 ## Build notes (ardusim)
 

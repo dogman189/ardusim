@@ -114,15 +114,12 @@ function avrFlagsFor(target: ChipTarget, fCpu: string): string[] {
   ];
 }
 
-function armFlagsFor(target: ChipTarget, fCpu: string): string[] {
+function armCommonFlags(fCpu: string): string[] {
   return [
     "-mcpu=cortex-m4",
     "-mthumb",
     "-mfloat-abi=hard",
     "-mfpu=fpv4-sp-d16",
-    "-fno-use-cxa-atexit",
-    "-fno-rtti",
-    "-fno-exceptions",
     "-Os",
     "-Wall",
     "-ffunction-sections",
@@ -137,6 +134,19 @@ function armFlagsFor(target: ChipTarget, fCpu: string): string[] {
     // NO_USB maps Serial -> UART (_UART1_, SCI9) in ArduinoCore-renesas.
     // The QEMU arduino-uno-r4 machine wires SCI9 to stdio.
     "-DNO_USB",
+  ];
+}
+
+function armCxxFlags(fCpu: string): string[] {
+  return [...armCommonFlags(fCpu), "-fno-use-cxa-atexit", "-fno-rtti", "-fno-exceptions"];
+}
+
+function armLinkFlags(fCpu: string): string[] {
+  return [
+    ...armCommonFlags(fCpu),
+    "-Wl,--gc-sections",
+    // nosys specs for bare-metal newlib; link-affecting, so keep in hashed flags.
+    "--specs=nosys.specs",
   ];
 }
 
@@ -356,11 +366,14 @@ function compileRenesasSketch(
     "Install the ARM GNU toolchain (arm-none-eabi-gcc/g++/objcopy). " +
     "macOS: brew install --cask gcc-arm-embedded (or the arm-none-eabi-gcc formula).";
   requireTool("arm-none-eabi-g++", armHint);
+  requireTool("arm-none-eabi-gcc", armHint);
   requireTool("arm-none-eabi-objcopy", armHint);
 
   const variantDir = target.variantDir!;
   const fCpu = `${Math.round(clockMhz * 1_000_000)}L`;
-  const flags = armFlagsFor(target, fCpu);
+  const cFlags = armCommonFlags(fCpu);
+  const cxxFlags = armCxxFlags(fCpu);
+  const linkFlags = armLinkFlags(fCpu);
 
   const dir = dirname(abs);
   const base = basename(abs, ".ino");
@@ -376,26 +389,46 @@ function compileRenesasSketch(
     ? readFileSync(coreVersionFile, "utf8")
     : "arduino-renesas-uno-r4-vendored";
   const gccVersion = run("arm-none-eabi-g++", ["--version"]);
+  const gccCVersion = run("arm-none-eabi-gcc", ["--version"]);
 
   // Linker script identity matters (reset vector / memory layout).
   const ldScript = join(variantDir, "fsp.ld");
-  const ldScriptContent = existsSync(ldScript) ? readFileSync(ldScript, "utf8") : "";
   const memRegions = join(variantDir, "memory_regions.ld");
-  const memRegionsContent = existsSync(memRegions) ? readFileSync(memRegions, "utf8") : "";
+  if (!existsSync(ldScript)) {
+    throw new Error(`Renesas linker script missing: ${ldScript}`);
+  }
+  if (!existsSync(memRegions)) {
+    throw new Error(`Renesas memory regions linker script missing: ${memRegions}`);
+  }
+  const ldScriptContent = readFileSync(ldScript, "utf8");
+  const memRegionsContent = readFileSync(memRegions, "utf8");
+
+  const libfsp = join(variantDir, "libs", "libfsp.a");
+  if (!existsSync(libfsp)) {
+    throw new Error(
+      `Renesas FSP library missing: ${libfsp}\n` +
+        `Expected the vendored ArduinoCore-renesas MINIMA libfsp.a.`
+    );
+  }
+  const libfspContentHash = createHash("sha256").update(readFileSync(libfsp)).digest("hex");
 
   const payload = JSON.stringify({
     arch: target.arch,
-    toolchain: "arm-none-eabi-g++",
+    toolchain: "arm-none-eabi",
     sketch: sketchSource,
     siblings: siblings.map((f) => readFileSync(join(dir, f), "utf8")),
     coreVersion,
     gccVersion: gccVersion.output,
-    flags,
+    gccCVersion: gccCVersion.output,
+    cFlags,
+    cxxFlags,
+    linkFlags,
     chip,
     clockMhz,
     variantDir,
     ldScript: ldScriptContent,
     memRegions: memRegionsContent,
+    libfsp: libfspContentHash,
   });
   const hash = createHash("sha256").update(payload).digest("hex").slice(0, 16);
 
@@ -415,11 +448,12 @@ function compileRenesasSketch(
   // Real ArduinoCore-renesas sources. Exclude USB/tinyusb/cm_backtrace: we
   // build with -DNO_USB so Serial maps to UART (SCI9) for QEMU stdio, and the
   // USB stack pulls in tinyusb deps not needed for this functional target.
+  // Also exclude api/PluggableUSB.cpp (USB-facing; not needed for NO_USB/UART).
   const coreSources = collectSources(RENESAS_CORE_DIR, CORE_EXTENSIONS, [
     "usb",
     "tinyusb",
     "cm_backtrace",
-  ]);
+  ]).filter((p) => !p.endsWith(join("api", "PluggableUSB.cpp")));
   const variantSources = collectSources(variantDir, CORE_EXTENSIONS, ["includes", "libs", "tmp_gen_c_files"]);
 
   const sources = [
@@ -447,25 +481,45 @@ function compileRenesasSketch(
     return existsSync(d);
   });
 
-  const libfsp = join(variantDir, "libs", "libfsp.a");
+  const includeArgs = uniqueIncludes.map((d) => `-I${d}`);
 
-  const args = [
-    ...flags,
-    ...uniqueIncludes.map((d) => `-I${d}`),
-    ...sources,
-    // Linker: nosys specs for bare metal, variant linker script (reset vector at 0x4000).
-    "--specs=nosys.specs",
+  // Compile each source separately: C with gcc, C++ with g++, then link with g++.
+  // This avoids compiling C as C++ and keeps link semantics explicit.
+  const objects: string[] = [];
+  for (let i = 0; i < sources.length; i++) {
+    const src = sources[i]!;
+    const ext = src.endsWith(".cpp") ? ".cpp" : src.endsWith(".S") ? ".S" : ".c";
+    const obj = join(buildDir, `obj_${String(i).padStart(4, "0")}_${basename(src)}.o`);
+    const compiler = ext === ".cpp" ? "arm-none-eabi-g++" : "arm-none-eabi-gcc";
+    const compileArgs = [
+      ...(ext === ".cpp" ? cxxFlags : cFlags),
+      ...includeArgs,
+      "-c",
+      src,
+      "-o",
+      obj,
+    ];
+    const cr = run(compiler, compileArgs);
+    if (!cr.ok) {
+      throw new Error(formatArmCompileError(abs, cr.output, chip));
+    }
+    objects.push(obj);
+  }
+
+  // Link: g++ driver for C++ runtime/newlib integration. Linker script sets
+  // RA4M1 memory layout (reset vector at 0x4000). Do NOT use --whole-archive
+  // to avoid duplicate-symbol ownership conflicts with compiled core objects.
+  const linkArgs = [
+    ...linkFlags,
+    ...objects,
     `-T${ldScript}`,
     `-L${variantDir}`,
-    "-Wl,--gc-sections",
-    "-Wl,--whole-archive",
-    ...(existsSync(libfsp) ? [libfsp] : []),
-    "-Wl,--no-whole-archive",
+    libfsp,
     "-o",
     elfPath,
   ];
 
-  const r = run("arm-none-eabi-g++", args);
+  const r = run("arm-none-eabi-g++", linkArgs);
   if (!r.ok) {
     throw new Error(formatArmCompileError(abs, r.output, chip));
   }
