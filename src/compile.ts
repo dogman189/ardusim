@@ -475,6 +475,7 @@ function compileRenesasSketch(
     shimDir,
     RENESAS_CORE_DIR,
     join(RENESAS_CORE_DIR, "api"),
+    join(RENESAS_CORE_DIR, "api", "deprecated-avr-comp"),
     variantDir,
     join(variantDir, "includes"),
     ...collectIncludeDirs(join(variantDir, "includes")),
