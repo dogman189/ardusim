@@ -222,10 +222,23 @@ function collectPrototypes(cleanSource: string): string[] {
   }
   const text = detection.join("\n");
 
-  // Collect existing forward declarations so we don't duplicate them.
+  // Collect existing top-level forward declarations so we don't duplicate them.
+  // (Only top-level; ignore calls inside function bodies.)
   const declared = new Set<string>();
-  for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*;/g)) {
-    declared.add(m[1]);
+  {
+    let d = 0;
+    let b = -1;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === "{") { if (d === 0) { /* entering def */ } d++; b = i; }
+      else if (c === "}") { d = Math.max(0, d - 1); b = i; }
+      else if (c === ";" && d === 0) {
+        const seg = text.slice(b + 1, i);
+        const h = parseDefinitionHead(seg);
+        if (h) declared.add(h.name);
+        b = i;
+      }
+    }
   }
 
   const prototypes: string[] = [];

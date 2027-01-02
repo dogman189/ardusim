@@ -235,7 +235,9 @@ void loop (){
   Serial.println ("--------"); 
   Serial.println ();
   Serial.println ();  
-  ReportEvery1000 = 1;
+  while (true) {
+    delay(1000);
+  }
 }
 
 void toTerminal()
