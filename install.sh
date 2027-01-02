@@ -264,16 +264,22 @@ check_arm() {
       fi
       if have apt-get; then
         log "installing ARM GNU toolchain via apt..."
-        if ! { "${SUDO[@]}" apt-get update && "${SUDO[@]}" apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi; }; then
-          log "warning: automatic ARM toolchain install failed."
-          log "Install it manually: sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi"
-          return 0
+        # libnewlib-arm-none-eabi provides the C runtime; libstdc++-arm-none-eabi-newlib
+        # provides C++ headers/libs needed by the Arduino Renesas core.
+        if ! { "${SUDO[@]}" apt-get update && "${SUDO[@]}" apt-get install -y gcc-arm-none-eabi g++-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib; }; then
+          log "warning: automatic ARM toolchain install failed (full package set). Retrying with minimal packages..."
+          if ! "${SUDO[@]}" apt-get install -y gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi; then
+            log "warning: automatic ARM toolchain install failed."
+            log "Install it manually: sudo apt-get install gcc-arm-none-eabi g++-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib"
+            return 0
+          fi
         fi
       elif have dnf; then
         log "installing ARM GNU toolchain via dnf..."
-        if ! "${SUDO[@]}" dnf install -y arm-none-eabi-gcc-cs arm-none-eabi-binutils-cs arm-none-eabi-newlib; then
+        # gcc-cs-c++ provides arm-none-eabi-g++; newlib provides the C/C++ runtime.
+        if ! "${SUDO[@]}" dnf install -y arm-none-eabi-gcc-cs arm-none-eabi-gcc-cs-c++ arm-none-eabi-binutils-cs arm-none-eabi-newlib; then
           log "warning: automatic ARM toolchain install failed."
-          log "Install arm-none-eabi-gcc-cs / arm-none-eabi-binutils-cs manually."
+          log "Install it manually: sudo dnf install arm-none-eabi-gcc-cs arm-none-eabi-gcc-cs-c++ arm-none-eabi-binutils-cs arm-none-eabi-newlib"
           return 0
         fi
       elif have pacman; then

@@ -79,7 +79,7 @@ an actionable error when they are missing):
   `arm-none-eabi-objcopy`, `arm-none-eabi-size` on `PATH`.
   - macOS (Homebrew): `brew install --cask gcc-arm-embedded` (or install the ARM
     GNU toolchain so the `arm-none-eabi-*` tools are on `PATH`)
-  - Debian/Ubuntu: `sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi`
+  - Debian/Ubuntu: `sudo apt-get install gcc-arm-none-eabi g++-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib`
 - **QEMU with Arduino Uno R4 machine support**: `qemu-system-arm` that supports
   `-M arduino-uno-r4`. This is provided by the
   [iory/qemu-arduino-uno-r4](https://github.com/iory/qemu-arduino-uno-r4) fork/build.
