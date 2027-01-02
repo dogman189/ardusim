@@ -2,6 +2,7 @@
 #define ARDUINO_FSP_TIMER_H
 #include "Arduino.h"
 #include "IRQManager.h"
+#include <string.h>
 
 
 #define GPT_TIMER           (0)

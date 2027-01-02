@@ -455,6 +455,10 @@ function compileRenesasSketch(
     "cm_backtrace",
   ]).filter((p) => !p.endsWith(join("api", "PluggableUSB.cpp")));
   const variantSources = collectSources(variantDir, CORE_EXTENSIONS, ["includes", "libs", "tmp_gen_c_files"]);
+  // FSP startup in libfsp.a calls main(); the Arduino Renesas core provides
+  // hal_entry() but the generated main.c provides main() -> hal_entry().
+  // common_data.c/pin_data.c provide IO port config symbols (g_ioport_ctrl, etc.).
+  const generatedSources = collectSources(join(variantDir, "tmp_gen_c_files"), CORE_EXTENSIONS);
 
   const sources = [
     cppPath,
@@ -463,9 +467,12 @@ function compileRenesasSketch(
       .map((f) => join(dir, f)),
     ...coreSources,
     ...variantSources,
+    ...generatedSources,
   ];
 
+  const shimDir = join(ROOT, "vendor", "arduino-renesas-uno-r4", "shim");
   const includeDirs = [
+    shimDir,
     RENESAS_CORE_DIR,
     join(RENESAS_CORE_DIR, "api"),
     variantDir,

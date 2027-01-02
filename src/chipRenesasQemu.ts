@@ -11,8 +11,9 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Chip, ChipOptions } from "./chip.js";
 import { RA_PCNTR1_OFFSET, raPortBase, unoR4PinMap } from "./pinsUnoR4.js";
@@ -21,40 +22,64 @@ const QEMU = "qemu-system-arm";
 const MACHINE = "arduino-uno-r4";
 const FORK_URL = "https://github.com/iory/qemu-arduino-uno-r4";
 
-export function hasQemuArduinoUnoR4(): boolean {
+function qemuCandidatePaths(): string[] {
+  const home = process.env.ARDUSIM_HOME || join(homedir(), ".ardusim");
+  const binDir = process.env.ARDUSIM_BIN_DIR || join(homedir(), ".local", "bin");
+  const candidates = [
+    QEMU, // PATH
+    join(home, "tools", "qemu-arduino-uno-r4", "current", "bin", QEMU),
+    join(home, "bin", QEMU),
+    join(binDir, "qemu-system-arm-arduino-uno-r4"),
+  ];
+  // Deduplicate while preserving order.
+  return [...new Set(candidates)];
+}
+
+function qemuSupportsMachine(bin: string): "yes" | "no" | "missing" {
   try {
-    const ver = spawnSync(QEMU, ["--version"], { encoding: "utf8" });
-    if (ver.error || ver.status !== 0) return false;
-    const help = spawnSync(QEMU, ["-M", "help"], { encoding: "utf8" });
+    const ver = spawnSync(bin, ["--version"], { encoding: "utf8" });
+    if (ver.error || ver.status !== 0) return "missing";
+    const help = spawnSync(bin, ["-M", "help"], { encoding: "utf8" });
     const out = `${help.stdout ?? ""}${help.stderr ?? ""}`;
-    return out.includes(MACHINE);
+    return out.includes(MACHINE) ? "yes" : "no";
   } catch {
-    return false;
+    return "missing";
   }
 }
 
-export function ensureQemuArduinoUnoR4(): string {
-  const ver = spawnSync(QEMU, ["--version"], { encoding: "utf8" });
-  if (ver.error || ver.status !== 0) {
-    throw new Error(
-      `${QEMU} is not available on PATH.\n` +
-        `The Arduino Uno R4 (Renesas RA4M1) target requires the iory/qemu-arduino-uno-r4 fork ` +
-        `(provides -M ${MACHINE}):\n` +
-        `  ${FORK_URL}\n` +
-        `Then ensure ${QEMU} is on PATH.`
-    );
+export function resolveQemuSystemArm(): string | null {
+  for (const bin of qemuCandidatePaths()) {
+    if (qemuSupportsMachine(bin) === "yes") return bin;
   }
-  const help = spawnSync(QEMU, ["-M", "help"], { encoding: "utf8" });
-  const out = `${help.stdout ?? ""}${help.stderr ?? ""}`;
-  if (!out.includes(MACHINE)) {
+  return null;
+}
+
+export function hasQemuArduinoUnoR4(): boolean {
+  return resolveQemuSystemArm() !== null;
+}
+
+export function ensureQemuArduinoUnoR4(): string {
+  let sawAny = false;
+  for (const bin of qemuCandidatePaths()) {
+    const status = qemuSupportsMachine(bin);
+    if (status === "yes") return bin;
+    if (status === "no") sawAny = true;
+  }
+  if (sawAny) {
     throw new Error(
       `${QEMU} was found but does not support machine '${MACHINE}'.\n` +
         `The Arduino Uno R4 (Renesas RA4M1) target requires the iory/qemu-arduino-uno-r4 fork:\n` +
         `  ${FORK_URL}\n` +
-        `Install that build and make sure its ${QEMU} is on PATH.`
+        `Install that build (or re-run ardusim install/update) and make sure its ${QEMU} is available.`
     );
   }
-  return QEMU;
+  throw new Error(
+    `${QEMU} is not available on PATH.\n` +
+      `The Arduino Uno R4 (Renesas RA4M1) target requires the iory/qemu-arduino-uno-r4 fork ` +
+      `(provides -M ${MACHINE}):\n` +
+      `  ${FORK_URL}\n` +
+      `Install that build (or re-run ardusim install/update), then ensure ${QEMU} is on PATH.`
+  );
 }
 
 function sleep(ms: number): Promise<void> {
@@ -75,6 +100,7 @@ export class RenesasQemuChip implements Chip {
   private stdoutEndPromise: Promise<void> | null = null;
   private spawnError: Error | null = null;
   private stderrBuf = "";
+  private qemuBin: string = QEMU;
 
   // QEMU HMP monitor (unix socket) used for GPIO polling.
   private monitorSocket: Socket | null = null;
@@ -96,7 +122,7 @@ export class RenesasQemuChip implements Chip {
   }
 
   async loadElf(elfPath: string): Promise<void> {
-    ensureQemuArduinoUnoR4();
+    this.qemuBin = ensureQemuArduinoUnoR4();
     this.elfPath = elfPath;
     this.spawnQemu(elfPath);
     // Give QEMU a brief moment to fail fast on bad ELF/machine/runtime errors.
@@ -122,15 +148,20 @@ export class RenesasQemuChip implements Chip {
     // Clean stale socket if somehow present.
     try { rmSync(sock, { force: true }); } catch { /* ignore */ }
 
+    // iory/qemu-arduino-uno-r4 serial mapping:
+    //   serial0 = SCI9, serial1 = SCI2 (D0/D1, "Serial1"), serial2 = SCI1.
+    // Our vendored MINIMA core maps Serial (NO_USB) to _UART1_ on pins D0/D1
+    // (SCI2). Route SCI2 (serial1) to stdio so sketch Serial output is visible.
     const args = [
       "-M", MACHINE,
       "-kernel", elfPath,
       "-nographic",
       "-monitor", `unix:${sock},server,nowait`,
+      "-serial", "null",
       "-serial", "stdio",
     ];
 
-    const proc = spawn(QEMU, args, {
+    const proc = spawn(this.qemuBin, args, {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.proc = proc;
