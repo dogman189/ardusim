@@ -156,6 +156,52 @@ function parseDefinitionHead(segment: string): {
 }
 
 /**
+ * Strip default-argument values from a parameter list.
+ * Keeps prototypes valid without conflicting with existing declarations
+ * that already specify defaults.
+ */
+function stripDefaultArgs(args: string): string {
+  if (!args.includes("=")) return args;
+  const parts: string[] = [];
+  let dParen = 0, dAngle = 0, dBrace = 0, dBracket = 0;
+  let current = "";
+  for (let i = 0; i < args.length; i++) {
+    const c = args[i];
+    if (c === "(") dParen++;
+    else if (c === ")") dParen = Math.max(0, dParen - 1);
+    else if (c === "<") dAngle++;
+    else if (c === ">") dAngle = Math.max(0, dAngle - 1);
+    else if (c === "{") dBrace++;
+    else if (c === "}") dBrace = Math.max(0, dBrace - 1);
+    else if (c === "[") dBracket++;
+    else if (c === "]") dBracket = Math.max(0, dBracket - 1);
+    if (c === "," && dParen === 0 && dAngle === 0 && dBrace === 0 && dBracket === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  parts.push(current);
+
+  return parts
+    .map((p) => {
+      let p1=0,p2=0,p3=0,p4=0;
+      for (let i = 0; i < p.length; i++) {
+        const c = p[i];
+        if (c === "(") p1++; else if (c === ")") p1 = Math.max(0,p1-1);
+        else if (c === "<") p2++; else if (c === ">") p2 = Math.max(0,p2-1);
+        else if (c === "{") p3++; else if (c === "}") p3 = Math.max(0,p3-1);
+        else if (c === "[") p4++; else if (c === "]") p4 = Math.max(0,p4-1);
+        if (c === "=" && p1===0 && p2===0 && p3===0 && p4===0) return p.slice(0, i).trimEnd();
+      }
+      return p.trimEnd();
+    })
+    .join(", ")
+    .trim();
+}
+
+/**
  * Collect prototype declarations for every top-level function definition in
  * `cleanSource` (comment/string-blanked text), in order of definition.
  */
@@ -176,6 +222,12 @@ function collectPrototypes(cleanSource: string): string[] {
   }
   const text = detection.join("\n");
 
+  // Collect existing forward declarations so we don't duplicate them.
+  const declared = new Set<string>();
+  for (const m of text.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^;{}]*\)\s*;/g)) {
+    declared.add(m[1]);
+  }
+
   const prototypes: string[] = [];
   let depth = 0;
   let boundary = -1; // index of last ';' '}' or '{'
@@ -184,8 +236,8 @@ function collectPrototypes(cleanSource: string): string[] {
     if (c === "{" && depth === 0) {
       const segment = text.slice(boundary + 1, i);
       const head = parseDefinitionHead(segment);
-      if (head) {
-        prototypes.push(`${head.returnType} ${head.name}(${head.args});`);
+      if (head && !declared.has(head.name)) {
+        prototypes.push(`${head.returnType} ${head.name}(${stripDefaultArgs(head.args)});`);
       }
       depth++;
       boundary = i;
