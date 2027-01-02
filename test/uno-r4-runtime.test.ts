@@ -96,6 +96,35 @@ test("uno-r4 QEMU runtime: missing qemu gives actionable error", { skip: hasQemu
   );
 });
 
+test("uno-r4 QEMU runtime: blink on D13 emits pin trace transitions", { skip: skipReason }, async () => {
+  const compiled = compileSketch("examples/blink.ino", "uno-r4");
+  const chip = createChip({ chip: "uno-r4" });
+  const events: { pin: number; level: 0 | 1; t: number }[] = [];
+  chip.onPinChange((pin, level, simTimeMs) => {
+    if (pin === 13) events.push({ pin, level, t: simTimeMs });
+  });
+
+  await chip.loadElf!(compiled.elfPath);
+
+  // Run for ~6 simulated seconds; blink toggles every 1000ms.
+  // Polling happens at runForSimulatedMs chunk boundaries.
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && chip.getSimulatedMs() < 6000 && events.length < 4) {
+    await chip.runForSimulatedMs(100);
+  }
+
+  await chip.close?.();
+
+  assert.ok(events.length >= 2, `expected >= 2 pin-13 transitions, got ${events.length}: ${JSON.stringify(events)}`);
+  for (let i = 1; i < events.length; i++) {
+    assert.notEqual(events[i].level, events[i - 1].level, `transition ${i} did not toggle`);
+  }
+  for (const e of events) {
+    assert.equal(e.pin, 13);
+    assert.ok(e.level === 0 || e.level === 1);
+  }
+});
+
 test("uno-r4 QEMU runtime: surfaces early qemu exit with stderr", async () => {
   // Fake qemu-system-arm: advertises the arduino-uno-r4 machine but exits immediately on run.
   const dir = mkdtempSync(join(tmpdir(), "ardusim-fakeqemu-"));

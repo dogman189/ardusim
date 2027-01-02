@@ -12,8 +12,10 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { rmSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Chip, ChipOptions } from "./chip.js";
+import { RA_PCNTR1_OFFSET, raPortBase, unoR4PinMap } from "./pinsUnoR4.js";
 
 const QEMU = "qemu-system-arm";
 const MACHINE = "arduino-uno-r4";
@@ -74,6 +76,18 @@ export class RenesasQemuChip implements Chip {
   private spawnError: Error | null = null;
   private stderrBuf = "";
 
+  // QEMU HMP monitor (unix socket) used for GPIO polling.
+  private monitorSocket: Socket | null = null;
+  private monitorBuf = "";
+  private monitorPending: {
+    resolve: (s: string) => void;
+    reject: (e: Error) => void;
+    timer: NodeJS.Timeout;
+  } | null = null;
+  private monitorConnectPromise: Promise<void> | null = null;
+  private monitorQueue: Promise<unknown> = Promise.resolve();
+  private pinLevels = new Map<number, 0 | 1>();
+
   constructor(_options?: ChipOptions) {}
 
   loadHex(_hex: string): void {
@@ -87,6 +101,8 @@ export class RenesasQemuChip implements Chip {
     // Give QEMU a brief moment to fail fast on bad ELF/machine/runtime errors.
     await sleep(200);
     this.throwIfFailed("start QEMU for this ELF");
+    // Establish initial GPIO baseline (no transition events emitted).
+    await this.pollPinsSafe();
   }
 
   private spawnQemu(elfPath: string): void {
@@ -96,6 +112,8 @@ export class RenesasQemuChip implements Chip {
     this.exitSignal = null;
     this.spawnError = null;
     this.stderrBuf = "";
+    this.pinLevels.clear();
+    this.monitorQueue = Promise.resolve();
 
     // Keep path short: macOS unix socket paths have a ~104 char limit.
     const sock = join("/tmp", `ardusim-qemu-${process.pid}-${Date.now().toString(36)}.sock`);
@@ -169,6 +187,7 @@ export class RenesasQemuChip implements Chip {
       while (!this.closed && this.proc && this.exitCode === null) {
         await sleep(50);
         this.simMs += 50;
+        await this.pollPinsSafe();
       }
       if (!this.closed) this.throwIfFailed("run firmware");
       return;
@@ -181,6 +200,8 @@ export class RenesasQemuChip implements Chip {
       await sleep(Math.min(20, Math.max(0, remaining)));
     }
     this.simMs += ms;
+    // Poll GPIO at chunk boundary so --pins tracing sees transitions.
+    await this.pollPinsSafe();
     // Surface unexpected exits (crash/bad runtime) but not intentional close.
     if (!this.closed) this.throwIfFailed("run firmware");
   }
@@ -190,9 +211,13 @@ export class RenesasQemuChip implements Chip {
     throw new Error("setPin is not supported for uno-r4 (QEMU backend) yet");
   }
 
-  getPin(_pin: number): 0 | 1 {
-    // GPIO read not implemented for QEMU backend yet (Task 5).
-    return 0;
+  getPin(pin: number): 0 | 1 {
+    if (!Number.isInteger(pin) || pin < 0 || pin >= unoR4PinMap.length) {
+      throw new Error(`invalid pin ${pin} (Uno R4 pins are 0-${unoR4PinMap.length - 1})`);
+    }
+    // Returns the last polled GPIO output level (PODR). Updated at chunk
+    // boundaries during runForSimulatedMs() via the QEMU monitor.
+    return this.pinLevels.get(pin) ?? 0;
   }
 
   peek(_addr: number): number {
@@ -226,6 +251,172 @@ export class RenesasQemuChip implements Chip {
     if (this.elfPath) {
       this.simMs = 0;
       this.spawnQemu(this.elfPath);
+    }
+  }
+
+  private drainMonitor(): void {
+    if (!this.monitorPending) return;
+    const promptIdx = this.monitorBuf.indexOf("(qemu)");
+    if (promptIdx < 0) return;
+    // Consume through the prompt (and trailing space/newline if present).
+    const end = promptIdx + "(qemu)".length;
+    const chunk = this.monitorBuf.slice(0, end);
+    this.monitorBuf = this.monitorBuf.slice(end);
+    const p = this.monitorPending;
+    this.monitorPending = null;
+    clearTimeout(p.timer);
+    p.resolve(chunk);
+  }
+
+  private waitForMonitorPrompt(timeoutMs: number): Promise<string> {
+    if (this.monitorPending) {
+      return Promise.reject(new Error("qemu monitor command already in flight"));
+    }
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.monitorPending && this.monitorPending.timer === timer) {
+          this.monitorPending = null;
+        }
+        reject(new Error("qemu monitor timeout"));
+      }, timeoutMs);
+      this.monitorPending = { resolve, reject, timer };
+      this.drainMonitor();
+    });
+  }
+
+  private async ensureMonitorConnected(): Promise<boolean> {
+    if (this.closed || !this.monitorSockPath) return false;
+    if (this.monitorSocket && !this.monitorSocket.destroyed) return true;
+    if (this.monitorConnectPromise) {
+      try { await this.monitorConnectPromise; } catch { return false; }
+      return !!this.monitorSocket && !this.monitorSocket.destroyed;
+    }
+    const sockPath = this.monitorSockPath;
+    this.monitorConnectPromise = (async () => {
+      const s = createConnection(sockPath);
+      s.setEncoding("utf8");
+      await new Promise<void>((resolve, reject) => {
+        const onErr = (e: Error) => { try { s.destroy(); } catch { /* ignore */ } reject(e); };
+        s.once("error", onErr);
+        s.once("connect", () => { s.removeListener("error", onErr); resolve(); });
+      });
+      s.on("data", (chunk: string) => {
+        this.monitorBuf += chunk;
+        this.drainMonitor();
+      });
+      s.on("error", (err) => {
+        if (this.monitorPending) {
+          const p = this.monitorPending; this.monitorPending = null;
+          clearTimeout(p.timer);
+          p.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+      s.on("close", () => {
+        if (this.monitorSocket === s) this.monitorSocket = null;
+        if (this.monitorPending) {
+          const p = this.monitorPending; this.monitorPending = null;
+          clearTimeout(p.timer);
+          p.reject(new Error("qemu monitor socket closed"));
+        }
+      });
+      this.monitorSocket = s;
+      this.monitorBuf = "";
+      // Consume initial QEMU monitor banner/prompt.
+      try {
+        await this.waitForMonitorPrompt(1500);
+      } catch {
+        // Ignore; next command will attempt to resync.
+      }
+    })();
+    try {
+      await this.monitorConnectPromise;
+      return !!this.monitorSocket && !this.monitorSocket.destroyed;
+    } catch {
+      this.monitorSocket = null;
+      return false;
+    } finally {
+      if (!this.monitorSocket || this.monitorSocket.destroyed) {
+        this.monitorConnectPromise = null;
+      }
+    }
+  }
+
+  private async monitorCommand(cmd: string, timeoutMs = 1500): Promise<string> {
+    const run = async (): Promise<string> => {
+      const ok = await this.ensureMonitorConnected();
+      if (!ok || !this.monitorSocket || this.monitorSocket.destroyed) {
+        throw new Error("qemu monitor not connected");
+      }
+      const s = this.monitorSocket;
+      const replyPromise = this.waitForMonitorPrompt(timeoutMs);
+      s.write(cmd + "\n");
+      return await replyPromise;
+    };
+    const queued = this.monitorQueue.then(run, run);
+    // Keep queue alive even if this command fails.
+    this.monitorQueue = queued.then(() => undefined, () => undefined);
+    return queued;
+  }
+
+  private static parseXpWord(output: string): number | null {
+    // Typical line: "0000000040040020: 0x00010001" (address: value)
+    // Be robust to echoed command / extra whitespace.
+    for (const line of output.split(/\r?\n/)) {
+      const m = line.match(/:\s*(0x[0-9a-fA-F]+)\b/);
+      if (m) {
+        const v = Number.parseInt(m[1], 16);
+        if (Number.isFinite(v)) return v >>> 0;
+      }
+    }
+    return null;
+  }
+
+  private async readWordPhys(addr: number): Promise<number | null> {
+    try {
+      const out = await this.monitorCommand(`xp /1wx 0x${addr.toString(16)}`);
+      return RenesasQemuChip.parseXpWord(out);
+    } catch {
+      return null;
+    }
+  }
+
+  private async pollPinsSafe(): Promise<void> {
+    try {
+      await this.pollPins();
+    } catch {
+      // GPIO polling is best-effort; never break serial/timing.
+    }
+  }
+
+  private async pollPins(): Promise<void> {
+    if (this.closed) return;
+    // No callback and no cached reads needed? Still cache so getPin() works.
+    // Poll all ports used by the Uno R4 pin map.
+    const ports = new Set<number>();
+    for (const p of unoR4PinMap) ports.add(p.port);
+    const portValues = new Map<number, number>();
+    for (const port of ports) {
+      const addr = raPortBase(port) + RA_PCNTR1_OFFSET;
+      const val = await this.readWordPhys(addr);
+      if (val !== null) portValues.set(port, val);
+    }
+    if (portValues.size === 0) return;
+
+    for (let pin = 0; pin < unoR4PinMap.length; pin++) {
+      const { port, bit } = unoR4PinMap[pin];
+      const reg = portValues.get(port);
+      if (reg === undefined) continue;
+      // PODR is the upper 16 bits of PCNTR1 (output data register).
+      const level: 0 | 1 = ((reg >>> (16 + bit)) & 1) ? 1 : 0;
+      const prev = this.pinLevels.get(pin);
+      if (prev === level) continue;
+      this.pinLevels.set(pin, level);
+      if (prev !== undefined && this.pinChangeCb) {
+        this.pinChangeCb(pin, level, this.simMs);
+      } else if (prev === undefined) {
+        // First observation: record baseline. Do not emit a spurious "transition".
+        // (AVR emits when a listener fires on change; initial state is not emitted.)
+      }
     }
   }
 
@@ -292,7 +483,25 @@ export class RenesasQemuChip implements Chip {
     }
   }
 
+  private disconnectMonitor(): void {
+    const s = this.monitorSocket;
+    this.monitorSocket = null;
+    this.monitorConnectPromise = null;
+    this.monitorBuf = "";
+    if (this.monitorPending) {
+      const p = this.monitorPending;
+      this.monitorPending = null;
+      clearTimeout(p.timer);
+      // Rejecting is safe; callers also catch.
+      p.reject(new Error("qemu monitor disconnected"));
+    }
+    if (s) {
+      try { s.destroy(); } catch { /* ignore */ }
+    }
+  }
+
   private cleanupSocket(): void {
+    this.disconnectMonitor();
     if (this.monitorSockPath) {
       try { rmSync(this.monitorSockPath, { force: true }); } catch { /* ignore */ }
       this.monitorSockPath = null;
