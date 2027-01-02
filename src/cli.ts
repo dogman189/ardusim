@@ -223,7 +223,7 @@ function printHelp(): void {
 
 Usage:
   ardusim run <sketch.ino> [options]   compile, then run until --duration or Ctrl-C
-  ardusim compile <sketch.ino> [--chip <name>] [--clock <mhz>]  compile to Intel HEX and print the path
+  ardusim compile <sketch.ino> [--chip <name>] [--clock <mhz>]  compile and print the firmware path
   ardusim update                       update ardusim to the latest installed ref
   ardusim uninstall                    remove the ardusim install and symlink
   ardusim help | --help | -h           show this help
@@ -498,8 +498,9 @@ async function main(): Promise<void> {
         runInstaller(args.command);
         break;
       case "compile": {
-        const { hexPath } = compileSketch(args.sketch!, args.chip, args.clockMhz);
-        console.log(hexPath);
+        const compiled = compileSketch(args.sketch!, args.chip, args.clockMhz);
+        // AVR emits Intel HEX (loaded by avr8js); uno-r4 runs the ELF under QEMU.
+        console.log(args.chip === "uno-r4" ? compiled.elfPath : compiled.hexPath);
         break;
       }
       case "run":

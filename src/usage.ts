@@ -1,5 +1,5 @@
 /**
- * Memory-footprint probe for the `ardusim run` startup banner.
+ * Memory-footprint probe for the `ardusim run` startup banner (AVR targets).
  *
  * Two reads of the build's ELF:
  * - measureUsage (avr-size): the flash/RAM totals, using the Arduino IDE's
@@ -9,6 +9,9 @@
  *   sections are actually loaded into the chip (the ALLOC flag), where each
  *   lives (flash vs sram, from the VMA), and which are copied from flash at
  *   boot (.data: an sram VMA with a flash LMA).
+ *
+ * AVR-only: uno-r4 (Renesas RA4M1, QEMU backend) does not emit avr-size/
+ * avr-objdump compatible startup banners.
  */
 
 import { spawnSync } from "node:child_process";
