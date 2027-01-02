@@ -259,8 +259,10 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   // EEPROM persistence: <sketch>.eeprom beside the sketch — loaded if it
   // exists, saved at graceful exit (see the save rule below). --fresh-eeprom
   // starts blank and saves nothing: pure scratch, zero side effects.
+  // Renesas RA4M1 (uno-r4) data flash is not modeled in v1: no EEPROM file.
+  const isRenesas = args.chip === "uno-r4";
   const eepromPath = join(dirname(args.sketch!), `${basename(args.sketch!, ".ino")}.eeprom`);
-  const eepromBackend = args.freshEeprom
+  const eepromBackend = isRenesas || args.freshEeprom
     ? undefined
     : args.chip === "mega2560"
       ? new FileEEPROMBackend(eepromPath, 4096)
@@ -270,14 +272,22 @@ async function runSketch(args: ParsedArgs): Promise<void> {
     eepromBackend,
     clockHz: args.clockMhz * 1_000_000,
   });
-  chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
+  if (isRenesas) {
+    if (!chip.loadElf) {
+      throw new Error("Internal error: uno-r4 chip backend does not support loadElf()");
+    }
+    await chip.loadElf(compiled.elfPath);
+  } else {
+    chip.loadHex(readFileSync(compiled.hexPath, "utf8"));
+  }
 
   // Startup footprint: the flash and RAM the sketch occupies on the chip,
   // then the loaded ELF sections and the memory each one lives in, then the
   // utilization chart — one bar per memory space. Best-effort: a failed
   // probe warns on one line and the run continues; a diagnostic never
   // blocks the sketch's own output.
-  try {
+  // AVR only: usage/section tools are avr-size based; renesas is functional/QEMU.
+  if (!isRenesas) try {
     const sizing =
       args.chip === "mega2560" ? { flashBytes: 262144, sramBytes: 8192 } : undefined;
     const sections = measureSections(compiled.elfPath);
@@ -333,46 +343,50 @@ async function runSketch(args: ParsedArgs): Promise<void> {
   };
   process.on("SIGINT", onSigint);
 
-  while (!stopped && chip.getSimulatedMs() < targetMs) {
-    const chunkMs = Math.min(CHUNK_SIM_MS, targetMs - chip.getSimulatedMs());
-    const wallStart = performance.now();
+  try {
+    while (!stopped && chip.getSimulatedMs() < targetMs) {
+      const chunkMs = Math.min(CHUNK_SIM_MS, targetMs - chip.getSimulatedMs());
+      const wallStart = performance.now();
 
-    chip.runForSimulatedMs(chunkMs);
+      await chip.runForSimulatedMs(chunkMs);
 
-    if (serialBuffer !== "") {
-      const lineComplete = serialBuffer.endsWith("\n");
-      writeStdout(serialBuffer);
-      serialBuffer = "";
-      promptPending = false;
-      // Redraw the prompt once a fed line's response has fully echoed (it
-      // ends with a newline), so the next typed line lands on a fresh
-      // prompt. A sketch that never echoes gets no redraw — the documented
-      // trade-off of the prompt model.
-      if (ttyPrompt && fedSincePrompt && lineComplete) {
-        writeStdout("> ");
-        fedSincePrompt = false;
-        promptPending = true;
+      if (serialBuffer !== "") {
+        const lineComplete = serialBuffer.endsWith("\n");
+        writeStdout(serialBuffer);
+        serialBuffer = "";
+        promptPending = false;
+        // Redraw the prompt once a fed line's response has fully echoed (it
+        // ends with a newline), so the next typed line lands on a fresh
+        // prompt. A sketch that never echoes gets no redraw — the documented
+        // trade-off of the prompt model.
+        if (ttyPrompt && fedSincePrompt && lineComplete) {
+          writeStdout("> ");
+          fedSincePrompt = false;
+          promptPending = true;
+        }
       }
+
+      if (args.realtime) {
+        // Pace the simulation to wall clock: 1 ms of simulated chip time takes
+        // 1 ms of wall time. The engine runs several times faster than real
+        // time at 16 MHz, so this pacing sleep is what makes --realtime
+        // observable.
+        const elapsed = performance.now() - wallStart;
+        if (chunkMs > elapsed) {
+          await new Promise((resolve) => setTimeout(resolve, chunkMs - elapsed));
+        }
+      }
+
+      // Always yield between chunks: gives a pending SIGINT a chance to be
+      // delivered before the next synchronous burst.
+      await new Promise((resolve) => setImmediate(resolve));
     }
 
-    if (args.realtime) {
-      // Pace the simulation to wall clock: 1 ms of simulated chip time takes
-      // 1 ms of wall time. The engine runs several times faster than real
-      // time at 16 MHz, so this pacing sleep is what makes --realtime
-      // observable.
-      const elapsed = performance.now() - wallStart;
-      if (chunkMs > elapsed) {
-        await new Promise((resolve) => setTimeout(resolve, chunkMs - elapsed));
-      }
-    }
-
-    // Always yield between chunks: gives a pending SIGINT a chance to be
-    // delivered before the next synchronous burst.
-    await new Promise((resolve) => setImmediate(resolve));
+  } finally {
+    process.removeListener("SIGINT", onSigint);
+    process.stdin.removeListener("data", onStdinData);
+    await chip.close?.();
   }
-
-  process.removeListener("SIGINT", onSigint);
-  process.stdin.removeListener("data", onStdinData);
 
   // Flush anything that arrived after the last chunk (or during the final
   // one): the SIGINT contract is "flush pending serial, then exit 0".

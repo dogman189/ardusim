@@ -50,6 +50,7 @@ import {
 } from "avr8js";
 import type { ChipName } from "./compile.js";
 import { MegaChipImpl } from "./chipMega.js";
+import { RenesasQemuChip } from "./chipRenesasQemu.js";
 import { decodeHex } from "./hex.js";
 import { unoPinMap, type UnoPin, type UnoPortId } from "./pins.js";
 import { SerialPump } from "./serialPump.js";
@@ -62,7 +63,9 @@ export const EEPROM_BYTES = 1024; // 328P EEPROM
 
 export interface Chip {
   loadHex(hex: string): void;
-  runForSimulatedMs(ms: number): void; // ms = Infinity for unbounded
+  /** Load a firmware ELF (used by non-AVR targets such as uno-r4/QEMU). */
+  loadElf?(elfPath: string): void | Promise<void>;
+  runForSimulatedMs(ms: number): void | Promise<void>; // ms = Infinity for unbounded
   setPin(pin: number, level: 0 | 1): void; // drive a digital input
   getPin(pin: number): 0 | 1;
   peek(addr: number): number; // data-space address
@@ -71,6 +74,8 @@ export interface Chip {
   onPinChange(cb: (pin: number, level: 0 | 1, simTimeMs: number) => void): void;
   getSimulatedMs(): number;
   reset(): void;
+  /** Release resources (e.g. kill a QEMU process). Optional. */
+  close?(): void | Promise<void>;
 }
 
 class ChipImpl implements Chip {
@@ -244,6 +249,9 @@ export interface ChipOptions {
 export function createChip(options?: ChipOptions): Chip {
   if (options?.chip === "mega2560") {
     return new MegaChipImpl(options);
+  }
+  if (options?.chip === "uno-r4") {
+    return new RenesasQemuChip(options);
   }
   return new ChipImpl(options);
 }

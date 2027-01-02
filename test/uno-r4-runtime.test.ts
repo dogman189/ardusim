@@ -1,0 +1,97 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { compileSketch } from "../dist/compile.js";
+import { createChip } from "../dist/chip.js";
+import { hasQemuArduinoUnoR4 } from "../dist/chipRenesasQemu.js";
+
+function hasArmToolchain(): boolean {
+  const r = spawnSync("arm-none-eabi-g++", ["--version"], { encoding: "utf8" });
+  return r.status === 0;
+}
+
+const canRun = hasArmToolchain() && hasQemuArduinoUnoR4();
+const skipReason = !hasArmToolchain()
+  ? "arm-none-eabi-g++ not available on PATH"
+  : !hasQemuArduinoUnoR4()
+    ? "qemu-system-arm with -M arduino-uno-r4 not available (install iory/qemu-arduino-uno-r4)"
+    : false;
+
+test("uno-r4 QEMU runtime: runs serial hello and stops on duration", { skip: skipReason }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-r4-"));
+  try {
+    const sketch = join(dir, "hello.ino");
+    writeFileSync(sketch, [
+      "void setup() {",
+      "  Serial.begin(115200);",
+      "  Serial.print(\"hello\");",
+      "}",
+      "void loop() {}",
+      "",
+    ].join("\n"));
+
+    const compiled = compileSketch(sketch, "uno-r4");
+    const chip = createChip({ chip: "uno-r4" });
+    const out: string[] = [];
+    chip.onSerialData((t) => out.push(t));
+
+    await chip.loadElf!(compiled.elfPath);
+
+    const start = Date.now();
+    // Functional timing: run in chunks, wall-clock paced by backend.
+    // Give it generous wall time for QEMU boot + execution.
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline && !out.join("").includes("hello")) {
+      await chip.runForSimulatedMs(100);
+    }
+    const elapsed = Date.now() - start;
+
+    await chip.close?.();
+
+    assert.ok(out.join("").includes("hello"), `expected serial output to contain "hello", got: ${JSON.stringify(out.join(""))}`);
+    // Duration/stop: we bounded the loop and closed; elapsed should be bounded (not hung).
+    assert.ok(elapsed < 15000, `run took too long (${elapsed}ms)`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("uno-r4 QEMU runtime: serial echo over stdin/stdout", { skip: skipReason }, async () => {
+  const compiled = compileSketch("examples/serial-echo.ino", "uno-r4");
+  const chip = createChip({ chip: "uno-r4" });
+  const out: string[] = [];
+  chip.onSerialData((t) => out.push(t));
+
+  await chip.loadElf!(compiled.elfPath);
+
+  // Let it boot (Serial.begin in setup).
+  await chip.runForSimulatedMs(3000);
+
+  chip.writeSerialInput(Buffer.from("hi\n"));
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline && !out.join("").includes("hi")) {
+    await chip.runForSimulatedMs(100);
+  }
+
+  await chip.close?.();
+
+  const echoed = out.join("");
+  assert.ok(echoed.includes("hi"), `expected echo of "hi", got: ${JSON.stringify(echoed)}`);
+});
+
+test("uno-r4 QEMU runtime: missing qemu gives actionable error", { skip: hasQemuArduinoUnoR4() ? "qemu present on this machine" : false }, async () => {
+  // On this machine qemu is absent, so the prerequisite check must fail clearly.
+  await assert.rejects(
+    async () => createChip({ chip: "uno-r4" }).loadElf!("dummy.elf"),
+    (err: unknown) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /qemu-system-arm/);
+      assert.match(err.message, /arduino-uno-r4/);
+      assert.match(err.message, /iory\/qemu-arduino-uno-r4/);
+      return true;
+    }
+  );
+});
