@@ -69,7 +69,10 @@ export class RenesasQemuChip implements Chip {
   private monitorSockPath: string | null = null;
   private exitPromise: Promise<number | null> | null = null;
   private exitCode: number | null = null;
+  private exitSignal: NodeJS.Signals | null = null;
   private stdoutEndPromise: Promise<void> | null = null;
+  private spawnError: Error | null = null;
+  private stderrBuf = "";
 
   constructor(_options?: ChipOptions) {}
 
@@ -81,12 +84,18 @@ export class RenesasQemuChip implements Chip {
     ensureQemuArduinoUnoR4();
     this.elfPath = elfPath;
     this.spawnQemu(elfPath);
+    // Give QEMU a brief moment to fail fast on bad ELF/machine/runtime errors.
+    await sleep(200);
+    this.throwIfFailed("start QEMU for this ELF");
   }
 
   private spawnQemu(elfPath: string): void {
     this.closeProcessSync();
     this.closed = false;
     this.exitCode = null;
+    this.exitSignal = null;
+    this.spawnError = null;
+    this.stderrBuf = "";
 
     // Keep path short: macOS unix socket paths have a ~104 char limit.
     const sock = join("/tmp", `ardusim-qemu-${process.pid}-${Date.now().toString(36)}.sock`);
@@ -108,13 +117,19 @@ export class RenesasQemuChip implements Chip {
     this.proc = proc;
 
     this.exitPromise = new Promise<number | null>((resolveExit) => {
-      proc.once("exit", (code) => {
-        this.exitCode = code;
-        if (this.proc === proc) this.proc = null;
+      proc.once("exit", (code, signal) => {
+        if (this.proc === proc) {
+          this.exitCode = code;
+          this.exitSignal = signal;
+          this.proc = null;
+        }
         resolveExit(code);
       });
-      proc.once("error", () => {
-        if (this.proc === proc) this.proc = null;
+      proc.once("error", (err) => {
+        if (this.proc === proc) {
+          this.spawnError = err instanceof Error ? err : new Error(String(err));
+          this.proc = null;
+        }
         resolveExit(null);
       });
     });
@@ -132,14 +147,19 @@ export class RenesasQemuChip implements Chip {
       if (!proc.stdout) resolveEnd();
     });
 
-    // Drain stderr to avoid blocking; keep it quiet (qemu can be noisy).
-    proc.stderr?.on("data", () => { /* ignore */ });
+    // Capture stderr for diagnostics (qemu can be noisy, but failures need context).
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      if (this.stderrBuf.length >= 8192) return;
+      const text = chunk.toString("utf8");
+      this.stderrBuf += text.slice(0, 8192 - this.stderrBuf.length);
+    });
 
     // If stdin pipe closes/errors, ignore (we may write after exit).
     proc.stdin?.on("error", () => { /* ignore */ });
   }
 
   async runForSimulatedMs(ms: number): Promise<void> {
+    this.throwIfFailed("run firmware");
     if (this.closed || !this.proc) {
       this.simMs += Number.isFinite(ms) ? ms : 0;
       return;
@@ -150,6 +170,7 @@ export class RenesasQemuChip implements Chip {
         await sleep(50);
         this.simMs += 50;
       }
+      if (!this.closed) this.throwIfFailed("run firmware");
       return;
     }
     const end = Date.now() + ms;
@@ -160,6 +181,8 @@ export class RenesasQemuChip implements Chip {
       await sleep(Math.min(20, Math.max(0, remaining)));
     }
     this.simMs += ms;
+    // Surface unexpected exits (crash/bad runtime) but not intentional close.
+    if (!this.closed) this.throwIfFailed("run firmware");
   }
 
   setPin(_pin: number, _level: 0 | 1): void {
@@ -203,6 +226,29 @@ export class RenesasQemuChip implements Chip {
     if (this.elfPath) {
       this.simMs = 0;
       this.spawnQemu(this.elfPath);
+    }
+  }
+
+  private throwIfFailed(context: string): void {
+    if (this.spawnError) {
+      const detail = this.stderrBuf.trim();
+      throw new Error(
+        `Failed to ${context}: ${this.spawnError.message}` +
+          (detail ? `\nqemu stderr:\n${detail}` : "") +
+          `\nEnsure ${QEMU} is the iory/qemu-arduino-uno-r4 build (${FORK_URL}).`
+      );
+    }
+    if (this.closed) return;
+    if (this.exitCode !== null || this.exitSignal !== null) {
+      const detail = this.stderrBuf.trim();
+      const status = this.exitSignal
+        ? `signal ${this.exitSignal}`
+        : `exit code ${this.exitCode}`;
+      throw new Error(
+        `${QEMU} exited unexpectedly while trying to ${context} (${status}).` +
+          (detail ? `\nqemu stderr:\n${detail}` : "\nNo stderr output captured.") +
+          `\nCheck that the ELF is a valid Renesas RA4M1 image and that ${QEMU} supports -M ${MACHINE} (${FORK_URL}).`
+      );
     }
   }
 

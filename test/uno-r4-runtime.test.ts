@@ -95,3 +95,40 @@ test("uno-r4 QEMU runtime: missing qemu gives actionable error", { skip: hasQemu
     }
   );
 });
+
+test("uno-r4 QEMU runtime: surfaces early qemu exit with stderr", async () => {
+  // Fake qemu-system-arm: advertises the arduino-uno-r4 machine but exits immediately on run.
+  const dir = mkdtempSync(join(tmpdir(), "ardusim-fakeqemu-"));
+  try {
+    const bin = join(dir, "qemu-system-arm");
+    writeFileSync(bin, `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "fake qemu 0.0"; exit 0; fi
+if [ "$1" = "-M" ] && [ "$2" = "help" ]; then echo "arduino-uno-r4"; exit 0; fi
+echo "qemu: fatal: bad kernel image" 1>&2
+exit 2
+`, { mode: 0o755 });
+
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { createChip } from ${JSON.stringify(join(process.cwd(), "dist/chip.js"))};
+      const chip = createChip({ chip: "uno-r4" });
+      try {
+        await chip.loadElf("dummy.elf");
+        console.log("NO_ERROR");
+      } catch (e) {
+        console.log(e instanceof Error ? e.message : String(e));
+      }
+    `], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+      cwd: process.cwd(),
+    });
+
+    const out = (r.stdout ?? "") + (r.stderr ?? "");
+    assert.doesNotMatch(out, /NO_ERROR/, `expected error, got: ${out}`);
+    assert.match(out, /exited unexpectedly/);
+    assert.match(out, /bad kernel image/);
+    assert.match(out, /exit code 2/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
