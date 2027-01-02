@@ -201,7 +201,8 @@ check_avr() {
         "${SUDO[@]}" dnf install -y avr-gcc avr-libc avr-binutils
       elif have pacman; then
         log "installing AVR toolchain via pacman..."
-        "${SUDO[@]}" pacman -S --needed --noconfirm avr-gcc avr-libc avr-binutils
+        # -Sy refreshes package DB; avoid -Syu (full upgrade) in an automated installer.
+        "${SUDO[@]}" pacman -Sy --needed --noconfirm avr-gcc avr-libc avr-binutils
       else
         log "no supported package manager found (need apt-get, dnf, or pacman)."
         log "install avr-gcc, avr-libc, and avr-binutils for your distro, then re-run."
@@ -284,9 +285,10 @@ check_arm() {
         fi
       elif have pacman; then
         log "installing ARM GNU toolchain via pacman..."
-        if ! "${SUDO[@]}" pacman -S --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
+        # -Sy refreshes package DB; avoid -Syu (full upgrade) in an automated installer.
+        if ! "${SUDO[@]}" pacman -Sy --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
           log "warning: automatic ARM toolchain install failed."
-          log "Install arm-none-eabi-gcc / arm-none-eabi-binutils / arm-none-eabi-newlib manually."
+          log "Install it manually: sudo pacman -Sy --needed arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib"
           return 0
         fi
       else
