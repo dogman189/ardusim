@@ -286,10 +286,30 @@ check_arm() {
       elif have pacman; then
         log "installing ARM GNU toolchain via pacman..."
         # -Sy refreshes package DB; avoid -Syu (full upgrade) in an automated installer.
-        if ! "${SUDO[@]}" pacman -Sy --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
-          log "warning: automatic ARM toolchain install failed."
-          log "Install it manually: sudo pacman -Sy --needed arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib"
-          return 0
+        if "${SUDO[@]}" pacman -Sy --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
+          :
+        else
+          # Packages may be unavailable in enabled repos (or require AUR on some setups).
+          local aur_helper=""
+          if have yay; then
+            aur_helper="yay"
+          elif have paru; then
+            aur_helper="paru"
+          fi
+          if [ -n "$aur_helper" ]; then
+            log "pacman install failed; trying $aur_helper..."
+            if ! "$aur_helper" -S --needed --noconfirm arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib; then
+              log "warning: automatic ARM toolchain install failed."
+              log "Install manually: $aur_helper -S arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib"
+              return 0
+            fi
+          else
+            log "warning: automatic ARM toolchain install failed (packages not found in pacman repos)."
+            log "On Arch, these are in the 'extra' repo or AUR. Enable 'extra' in /etc/pacman.conf, or install via an AUR helper:"
+            log "  sudo pacman -Sy --needed arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib"
+            log "  # or: yay -S arm-none-eabi-gcc arm-none-eabi-binutils arm-none-eabi-newlib"
+            return 0
+          fi
         fi
       else
         log "no supported package manager found (need apt-get, dnf, or pacman)."
